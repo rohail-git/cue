@@ -326,6 +326,7 @@ export function QueueView() {
       historyItems={allHistory}
       onOpenHistoryItem={openHistoryEntry}
       resetAnchorKey="queue"
+      limit={5}
       stickyHeader={
         <MobileDomainBar
           title="Active Rotation"

@@ -374,6 +374,7 @@ export function PlayView({ calendarMode = false }: { calendarMode?: boolean }) {
         historyItems={calendarMode ? [] : playHistory}
         onOpenHistoryItem={(entry) => pushRoute({ view: 'game-detail', gameId: entry.mediaId })}
         resetAnchorKey={calendarMode ? 'calendar' : 'feed'}
+        limit={5}
         stickyHeader={
           <MobileDomainBar
             title="Game updates"

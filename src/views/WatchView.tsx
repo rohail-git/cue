@@ -645,6 +645,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
         historyItems={calendarMode ? [] : watchHistory}
         onOpenHistoryItem={openHistoryEntry}
         resetAnchorKey={calendarMode ? 'calendar' : 'feed'}
+        limit={5}
         stickyHeader={
           <MobileDomainBar
             title="Release dates"

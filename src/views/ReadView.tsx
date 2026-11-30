@@ -450,6 +450,7 @@ export function ReadView({ calendarMode = false }: { calendarMode?: boolean }) {
         historyItems={calendarMode ? [] : readHistory}
         onOpenHistoryItem={(entry) => pushRoute({ view: 'read-detail', readId: entry.mediaId })}
         resetAnchorKey={calendarMode ? 'calendar' : 'feed'}
+        limit={5}
         stickyHeader={
           <MobileDomainBar
             title="Upcoming reads"
