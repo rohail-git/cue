@@ -420,6 +420,7 @@ export function JournalView() {
                 requestQueueCueMindSide(side);
                 switchTab('queue');
               }}
+              onOpenHistory={() => pushRoute({ view: 'journal-history' })}
               onOpenItem={(item) => {
                 if (item.kind === 'show') pushRoute({ view: 'show-detail', showId: item.id });
                 else if (item.kind === 'movie') pushRoute({ view: 'movie-detail', movieId: item.id });

@@ -587,7 +587,11 @@ export function ReadDetailView({ readId }: { readId: string }) {
     }
   }
 
-  if (distinctSeriesTitles.size >= 2 && item.issueDetails) {
+  const isManga = item.format === 'manga';
+  const viewMode = isManga && state.settings.groupChapters === 'volumes' ? 'volumes' : (state.settings.groupChapters === 'all' ? 'all' : 'grouped');
+  const chaptersPerVolume = state.settings.chaptersPerVolume || 10;
+
+  if (distinctSeriesTitles.size >= 2 && item.issueDetails && viewMode !== 'volumes') {
     let curGroupTitle = '';
     let curGroupNums: number[] = [];
     const flushGroup = () => {
@@ -609,6 +613,29 @@ export function ReadDetailView({ readId }: { readId: string }) {
       }
     }
     flushGroup();
+  } else if (viewMode === 'volumes' && isManga) {
+    let idx = 0;
+    for (let v = 1; ; v += 1) {
+      const startCh = (v - 1) * chaptersPerVolume + 1;
+      const endCh = Math.min(stats.total, v * chaptersPerVolume);
+      if (startCh > stats.total) break;
+      const nums: number[] = [];
+      for (let u = startCh; u <= endCh; u += 1) nums.push(u);
+      simpleBuckets.push({
+        idx,
+        label: `Volume ${v} (Ch. ${startCh}–${endCh})`,
+        unitNums: nums,
+      });
+      idx += 1;
+    }
+  } else if (viewMode === 'all') {
+    const nums: number[] = [];
+    for (let u = 1; u <= stats.total; u += 1) nums.push(u);
+    simpleBuckets.push({
+      idx: 0,
+      label: item.unit === 'issues' ? 'All Issues' : 'All Chapters',
+      unitNums: nums,
+    });
   } else {
     const BUCKET_SIZE = stats.total >= 400 ? 100 : stats.total >= 150 ? 50 : 25;
     if (stats.total <= BUCKET_SIZE) {
@@ -998,29 +1025,36 @@ export function ReadDetailView({ readId }: { readId: string }) {
                       {item.unit === 'issues' ? 'Issues' : 'Chapters'} ({stats.total})
                     </span>
                     <div className="inline-flex items-center rounded-full bg-surface border border-white/10 p-0.5">
-                      {(
-                        [
-                          { grouped: true, label: 'Grouped' },
-                          { grouped: false, label: 'All' },
-                        ] as const
-                      ).map((opt) => {
-                        const isGrouped = state.settings.groupChapters !== false;
-                        const active = isGrouped === opt.grouped;
-                        return (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={() => updateSettings({ groupChapters: opt.grouped })}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                              active
-                                ? 'bg-brand text-brand-ink'
-                                : 'text-ink-dim hover:text-ink'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
+                      {(() => {
+                        const isManga = item.format === 'manga';
+                        const chaptersPerVolume = state.settings.chaptersPerVolume || 10;
+                        const viewMode = isManga && state.settings.groupChapters === 'volumes' ? 'volumes' : (state.settings.groupChapters === 'all' ? 'all' : 'grouped');
+                        const options = isManga
+                          ? [
+                              { mode: 'grouped' as const, label: 'Grouped' },
+                              { mode: 'volumes' as const, label: `Volumes (${chaptersPerVolume} ch)` },
+                              { mode: 'all' as const, label: 'All' },
+                            ]
+                          : [
+                              { mode: 'grouped' as const, label: 'Grouped' },
+                              { mode: 'all' as const, label: 'All' },
+                            ];
+                        return options.map((opt) => {
+                          const active = viewMode === opt.mode;
+                          return (
+                            <button
+                              key={opt.mode}
+                              type="button"
+                              onClick={() => updateSettings({ groupChapters: opt.mode })}
+                              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                                active ? 'bg-brand text-brand-ink' : 'text-ink-dim hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        });
+                      })()}
                     </div>
                   </div>
                 )}
@@ -1184,10 +1218,51 @@ export function ReadDetailView({ readId }: { readId: string }) {
                     );
                   };
 
+                  const isManga = item.format === 'manga';
+                  const viewMode = isManga && state.settings.groupChapters === 'volumes' ? 'volumes' : (state.settings.groupChapters === 'all' ? 'all' : 'grouped');
+                  const chaptersPerVolume = state.settings.chaptersPerVolume || 10;
+
                   const useFlatList =
-                    state.settings.groupChapters === false && distinctSeriesTitles.size < 2;
+                    (state.settings.groupChapters === 'all' || viewMode === 'volumes') && distinctSeriesTitles.size < 2;
 
                   if (useFlatList) {
+                    if (viewMode === 'volumes' && isManga) {
+                      const flatCap = !showAllFlatUnits && stats.total > 200 ? 200 : stats.total;
+                      const volumeBuckets: Array<{ vol: number; startCh: number; endCh: number; nums: number[] }> = [];
+                      for (let v = 1; ; v += 1) {
+                        const startCh = (v - 1) * chaptersPerVolume + 1;
+                        const endCh = Math.min(flatCap, v * chaptersPerVolume);
+                        if (startCh > flatCap) break;
+                        const nums: number[] = [];
+                        for (let u = startCh; u <= endCh; u += 1) nums.push(u);
+                        volumeBuckets.push({ vol: v, startCh, endCh, nums });
+                      }
+                      return (
+                        <div>
+                          <div className="divide-y divide-white/[0.06]">
+                            {volumeBuckets.map(({ vol, startCh, endCh, nums }) => (
+                              <div key={vol} className="py-2">
+                                <div className="px-2 py-1.5 bg-white/[0.02] rounded-t-xl font-semibold text-xs text-ink-dim uppercase tracking-wider">
+                                  Volume {vol} · Ch. {startCh}–{endCh}
+                                </div>
+                                <div className="divide-y divide-white/[0.04]">
+                                  {nums.map((u) => renderSimpleUnitRow(u))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                          {stats.total > flatCap && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllFlatUnits(true)}
+                              className="mt-3 w-full py-2.5 rounded-xl bg-surface border border-white/10 text-xs font-semibold text-ink hover:border-brand transition-colors"
+                            >
+                              Show all {stats.total.toLocaleString()} {stats.unitLabel}
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
                     const flatCap = !showAllFlatUnits && stats.total > 200 ? 200 : stats.total;
                     const flatNums: number[] = [];
                     for (let u = 1; u <= flatCap; u += 1) flatNums.push(u);

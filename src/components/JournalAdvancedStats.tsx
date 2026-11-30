@@ -49,6 +49,7 @@ interface JournalAdvancedStatsProps {
   onScopeChange: (next: JournalStatsScope) => void;
   onOpenItem: (item: Pick<InvestedTitleItem, 'domain' | 'kind' | 'id'>) => void;
   onOpenCueMind?: (side: 'continue' | 'discover') => void;
+  onOpenHistory?: () => void;
   onSetOwnership?: (
     kind: 'show' | 'movie' | 'read' | 'game',
     id: string,
@@ -163,6 +164,7 @@ export function JournalAdvancedStats({
   onScopeChange,
   onOpenItem,
   onOpenCueMind,
+  onOpenHistory,
   onSetOwnership,
   onSaveCollectionDetails,
 }: JournalAdvancedStatsProps) {
@@ -268,6 +270,16 @@ export function JournalAdvancedStats({
               </button>
             );
           })}
+          {onOpenHistory && (
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="px-3.5 py-1 rounded-full text-xs font-semibold border shrink-0 transition-colors bg-surface border-white/10 text-ink-dim hover:text-ink hover:border-brand/50"
+              title="View full journal history"
+            >
+              History
+            </button>
+          )}
         </div>
         <span className="text-[11px] font-medium text-ink-faint tabular-nums">
           {stats.habits.totalTrackedCount} titles tracked

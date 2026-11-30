@@ -7,6 +7,7 @@ import { SmartImportModal } from './components/SmartImportModal';
 import { ToastBanner } from './components/ToastBanner';
 import { CueProvider, useCueStore } from './store/useCueStore';
 import { GameDetailView } from './views/GameDetailView';
+import { JournalHistoryView } from './views/JournalHistoryView';
 import { JournalView } from './views/JournalView';
 import { LibraryGridView } from './views/LibraryGridView';
 import { MovieDetailView } from './views/MovieDetailView';
@@ -49,6 +50,8 @@ function CueShell() {
         return <PlayView calendarMode={route.calendarMode} />;
       case 'journal':
         return <JournalView />;
+      case 'journal-history':
+        return <JournalHistoryView />;
       case 'search':
         return <SearchView subView={route.subView} />;
       case 'show-detail':

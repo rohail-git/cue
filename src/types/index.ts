@@ -396,6 +396,8 @@ export interface CueMindFeedback {
   acceptedCount?: number;
 }
 
+export type ChapterGroupMode = 'grouped' | 'volumes' | 'all';
+
 export interface AppSettings {
   accentColor: string;
   watchLayout: LayoutMode;
@@ -406,7 +408,8 @@ export interface AppSettings {
   playFilter: PlayFilter;
   sortBy: SortMode;
   showPosterProgress: boolean;
-  groupChapters?: boolean;
+  groupChapters?: ChapterGroupMode;
+  chaptersPerVolume?: number;
   detailMode?: DetailCardMode;
   cueMindIntroDismissed?: boolean;
   skipCatchUpPromptIds?: string[];
@@ -419,6 +422,7 @@ export type RouteView =
   | { view: 'read'; calendarMode?: boolean }
   | { view: 'play'; calendarMode?: boolean }
   | { view: 'journal' }
+  | { view: 'journal-history' }
   | { view: 'search'; subView?: 'rail' | 'collection' | 'collections' }
   | { view: 'show-detail'; showId: string }
   | { view: 'movie-detail'; movieId: string }

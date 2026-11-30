@@ -38,7 +38,7 @@ export function NavChrome() {
           ? 'read'
           : route.view === 'play' || route.view === 'library-play'
             ? 'play'
-            : route.view === 'journal' || route.view === 'library-all'
+            : route.view === 'journal' || route.view === 'journal-history' || route.view === 'library-all'
               ? 'journal'
               : route.view === 'search'
                 ? 'search'
@@ -46,7 +46,7 @@ export function NavChrome() {
 
   const isDomainTab =
     route.view === 'watch' || route.view === 'read' || route.view === 'play';
-  const isJournal = route.view === 'journal';
+  const isJournal = route.view === 'journal' || route.view === 'journal-history';
   const isCalendarActive = isDomainTab && Boolean(route.calendarMode);
 
   const showMobileBottomNav =
@@ -55,6 +55,7 @@ export function NavChrome() {
     route.view === 'read' ||
     route.view === 'play' ||
     route.view === 'journal' ||
+    route.view === 'journal-history' ||
     route.view === 'search';
 
   const renderLeftDesktopAction = () => {

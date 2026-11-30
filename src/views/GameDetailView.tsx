@@ -669,21 +669,19 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                       <div className="inline-flex items-center rounded-full bg-surface border border-white/10 p-0.5">
                         {(
                           [
-                            { grouped: true, label: 'Grouped' },
-                            { grouped: false, label: 'All' },
+                            { mode: 'grouped' as const, label: 'Grouped' },
+                            { mode: 'all' as const, label: 'All' },
                           ] as const
                         ).map((opt) => {
-                          const isGrouped = state.settings.groupChapters !== false;
-                          const active = isGrouped === opt.grouped;
+                          const viewMode = state.settings.groupChapters || 'grouped';
+                          const active = viewMode === opt.mode;
                           return (
                             <button
-                              key={opt.label}
+                              key={opt.mode}
                               type="button"
-                              onClick={() => updateSettings({ groupChapters: opt.grouped })}
+                              onClick={() => updateSettings({ groupChapters: opt.mode })}
                               className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
-                                active
-                                  ? 'bg-brand text-brand-ink'
-                                  : 'text-ink-dim hover:text-ink'
+                                active ? 'bg-brand text-brand-ink' : 'text-ink-dim hover:text-ink'
                               }`}
                             >
                               {opt.label}
@@ -771,7 +769,7 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                       );
                     };
 
-                    if (state.settings.groupChapters === false) {
+                    if (state.settings.groupChapters === 'all') {
                       const allNums: number[] = [];
                       for (let c = 1; c <= totalChapters; c += 1) allNums.push(c);
                       return (

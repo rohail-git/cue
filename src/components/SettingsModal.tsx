@@ -346,22 +346,16 @@ export function SettingsModal() {
             </button>
             <button
               type="button"
-              onClick={() =>
-                updateSettings({
-                  groupChapters: !(state.settings.groupChapters !== false),
-                })
-              }
+              onClick={() => {
+                const current = state.settings.groupChapters || 'grouped';
+                const next = current === 'grouped' ? 'volumes' : current === 'volumes' ? 'all' : 'grouped';
+                updateSettings({ groupChapters: next });
+              }}
               className="w-full flex items-center justify-between px-3.5 py-3 rounded-xl bg-background border border-white/8 text-sm"
             >
               <span>Group long chapter lists</span>
-              <span
-                className={`w-10 h-6 rounded-full p-0.5 transition-colors flex items-center ${
-                  state.settings.groupChapters !== false
-                    ? 'bg-brand justify-end'
-                    : 'bg-white/15 justify-start'
-                }`}
-              >
-                <span className="w-5 h-5 rounded-full bg-white shadow" />
+              <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/8 text-brand capitalize">
+                {state.settings.groupChapters || 'grouped'}
               </span>
             </button>
             <button
