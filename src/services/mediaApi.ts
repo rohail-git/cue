@@ -5438,8 +5438,7 @@ async function hydrateTmdbShow(item: LiveSearchResult, apiKey?: string): Promise
     if (!res.ok) return fallbackShowFromSearch(item);
     data = await res.json();
     const validSeasons = (data?.seasons || [])
-      .filter((s) => s.season_number > 0)
-      .slice(0, 20);
+      .filter((s) => s.season_number > 0);
     seasonResponses = await Promise.all(
       validSeasons.map((s) =>
         fetch(

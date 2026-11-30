@@ -201,8 +201,7 @@ export async function handleTmdbProxyRequest(
       : [];
     const validNums = rawSeasons
       .map((s) => s.season_number || 0)
-      .filter((n) => n > 0)
-      .slice(0, 20);
+      .filter((n) => n > 0);
     const seasonResults = await Promise.all(
       validNums.map((sNum) => tmdbFetchJson(`/tv/${id}/season/${sNum}`, credential, { language: 'en-US' }))
     );

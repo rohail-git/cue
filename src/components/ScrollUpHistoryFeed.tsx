@@ -117,10 +117,13 @@ export function ScrollUpHistoryFeed({
         seen.set(entry.mediaId, entry);
       }
     }
-    // Sort by loggedAt ascending (oldest first) so newest sits right above anchor
-    return Array.from(seen.values())
-      .sort((a, b) => new Date(a.loggedAt).getTime() - new Date(b.loggedAt).getTime())
-      .slice(0, limit);
+    // Sort by loggedAt descending (newest first) to take the last 5 recents,
+    // then reverse to oldest-first so newest sits right above anchor.
+    const sortedDesc = Array.from(seen.values()).sort(
+      (a, b) => new Date(b.loggedAt).getTime() - new Date(a.loggedAt).getTime()
+    );
+    const lastFive = sortedDesc.slice(0, Math.max(1, limit));
+    return lastFive.reverse();
   }, [historyItems, limit]);
 
   useLayoutEffect(() => {
