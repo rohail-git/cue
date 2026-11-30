@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useLayoutEffect, useMemo, useRef } from 'react';
 import type React from 'react';
 import { Calendar, ListFilter } from 'lucide-react';
 import type { HistoryEntry } from '../types';
@@ -85,6 +85,7 @@ interface ScrollUpHistoryFeedProps {
   stickyHeader?: React.ReactNode;
   resetAnchorKey?: string;
   children: React.ReactNode;
+  limit?: number;
 }
 
 /**
@@ -98,6 +99,7 @@ export function ScrollUpHistoryFeed({
   stickyHeader,
   resetAnchorKey = '',
   children,
+  limit = 5,
 }: ScrollUpHistoryFeedProps) {
   const headerWrapRef = useRef<HTMLDivElement>(null);
   const historyWrapRef = useRef<HTMLDivElement>(null);
@@ -105,6 +107,21 @@ export function ScrollUpHistoryFeed({
   const prevHistoryCountRef = useRef(historyItems.length);
   const prevHistoryHeightRef = useRef(0);
   const initializedKeyRef = useRef<string | null>(null);
+
+  const processedHistoryItems = useMemo(() => {
+    // Deduplicate by mediaId, keeping the most recent entry (latest loggedAt)
+    const seen = new Map<string, HistoryEntry>();
+    for (const entry of historyItems) {
+      const existing = seen.get(entry.mediaId);
+      if (!existing || new Date(entry.loggedAt) > new Date(existing.loggedAt)) {
+        seen.set(entry.mediaId, entry);
+      }
+    }
+    // Sort by loggedAt ascending (oldest first) so newest sits right above anchor
+    return Array.from(seen.values())
+      .sort((a, b) => new Date(a.loggedAt).getTime() - new Date(b.loggedAt).getTime())
+      .slice(0, limit);
+  }, [historyItems, limit]);
 
   useLayoutEffect(() => {
     if ('scrollRestoration' in window.history) {
@@ -136,7 +153,7 @@ export function ScrollUpHistoryFeed({
 
     if (keyChanged) {
       initializedKeyRef.current = resetAnchorKey;
-      prevHistoryCountRef.current = historyItems.length;
+      prevHistoryCountRef.current = processedHistoryItems.length;
       prevHistoryHeightRef.current = currentHistoryHeight;
 
       alignToAnchor();
@@ -147,9 +164,9 @@ export function ScrollUpHistoryFeed({
       return () => window.cancelAnimationFrame(rafId);
     }
 
-    if (historyItems.length !== prevHistoryCountRef.current) {
+    if (processedHistoryItems.length !== prevHistoryCountRef.current) {
       const delta = currentHistoryHeight - prevHistoryHeightRef.current;
-      prevHistoryCountRef.current = historyItems.length;
+      prevHistoryCountRef.current = processedHistoryItems.length;
       prevHistoryHeightRef.current = currentHistoryHeight;
       if (Math.abs(delta) > 1) {
         window.scrollBy({ top: delta, behavior: 'instant' as ScrollBehavior });
@@ -158,7 +175,7 @@ export function ScrollUpHistoryFeed({
     }
 
     prevHistoryHeightRef.current = currentHistoryHeight;
-  }, [historyItems.length, resetAnchorKey]);
+  }, [processedHistoryItems.length, resetAnchorKey]);
 
   return (
     <div className="min-h-dvh">
@@ -174,12 +191,12 @@ export function ScrollUpHistoryFeed({
           ref={historyWrapRef}
           data-history-feed
           className={
-            historyItems.length > 0
+            processedHistoryItems.length > 0
               ? 'pt-3 md:pt-[84px] pb-5 md:pb-[92px] space-y-2.5'
               : 'md:pt-[84px]'
           }
         >
-          {historyItems.map((entry) => (
+          {processedHistoryItems.map((entry) => (
             <BingersMediaRow
               key={entry.id}
               title={entry.title}
