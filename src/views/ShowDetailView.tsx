@@ -853,36 +853,36 @@ export function ShowDetailView({ showId }: { showId: string }) {
                 </div>
               </section>
 
-              <section className="pt-4 pb-2">
-                <HeroRatingCard
-                  value={progress?.rating}
-                  ratingSource={progress?.ratingSource}
-                  onChange={(r) => rateShow(show.id, r, 'manual')}
-                  promptLabel={show.mediaType === 'anime' ? 'Rate this anime' : 'Rate this show'}
-                  ariaPrefix={`Rate ${show.title}`}
-                />
-                {showCalcAvg && showCalcAvg.count > 0 && (() => {
-                  const unitWord =
-                    showCalcAvg.count === 1
-                      ? showCalcAvg.basis.replace(/s$/, '')
-                      : showCalcAvg.basis;
-                  const suggestedShow = roundRatingTenth(showCalcAvg.avg);
-                  if (progress?.ratingSource === 'auto') {
-                    return (
-                      <p className="mt-2 px-1 text-[11px] text-ink-dim flex items-center justify-between gap-2">
+              {(() => {
+                const unitWord = showCalcAvg
+                  ? showCalcAvg.count === 1
+                    ? showCalcAvg.basis.replace(/s$/, '')
+                    : showCalcAvg.basis
+                  : '';
+                const suggestedShow = showCalcAvg ? roundRatingTenth(showCalcAvg.avg) : undefined;
+                const autoCaption =
+                  showCalcAvg && showCalcAvg.count > 0 && progress?.ratingSource === 'auto'
+                    ? `Averaged from ${showCalcAvg.count} ${unitWord}`
+                    : undefined;
+                const showResetBanner =
+                  Boolean(showCalcAvg && showCalcAvg.count > 0 && suggestedShow !== undefined) &&
+                  progress?.ratingSource !== 'auto' &&
+                  (!progress?.rating ||
+                    Math.abs(progress.rating - (suggestedShow as number)) >= 0.05);
+
+                return (
+                  <section className="pt-3 pb-1">
+                    <HeroRatingCard
+                      value={progress?.rating}
+                      ratingSource={progress?.ratingSource}
+                      onChange={(r) => rateShow(show.id, r, 'manual')}
+                      promptLabel={show.mediaType === 'anime' ? 'Rate this anime' : 'Rate this show'}
+                      ariaPrefix={`Rate ${show.title}`}
+                      caption={autoCaption}
+                    />
+                    {showResetBanner && showCalcAvg && suggestedShow !== undefined && (
+                      <div className="pt-2 flex items-center justify-between gap-2 text-[11.5px] text-ink-dim">
                         <span>
-                          Auto-averaged from {showCalcAvg.count} {unitWord}
-                        </span>
-                        <span className="tabular-nums text-ink-faint">
-                          {showCalcAvg.avg.toFixed(2)} avg
-                        </span>
-                      </p>
-                    );
-                  }
-                  if (!progress?.rating || Math.abs(progress.rating - suggestedShow) >= 0.05) {
-                    return (
-                      <div className="mt-2 rounded-2xl bg-surface border border-white/[0.06] px-3.5 py-2 flex items-center justify-between gap-2">
-                        <span className="text-[11.5px] text-ink-dim">
                           Calculated from {showCalcAvg.count} {unitWord}:{' '}
                           <span className="text-brand font-semibold tabular-nums">
                             {suggestedShow.toFixed(1)} ★
@@ -891,17 +891,16 @@ export function ShowDetailView({ showId }: { showId: string }) {
                         <button
                           type="button"
                           onClick={() => rateShow(show.id, suggestedShow, 'auto')}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-brand text-brand-ink text-[11px] font-semibold hover:opacity-90 transition-opacity shrink-0"
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-brand text-brand-ink text-[11px] font-semibold hover:opacity-90 transition-opacity shrink-0"
                         >
                           <RotateCcw className="w-3 h-3" />
                           <span>Use auto</span>
                         </button>
                       </div>
-                    );
-                  }
-                  return null;
-                })()}
-              </section>
+                    )}
+                  </section>
+                );
+              })()}
 
               {/* Simple Accordion Seasons & Bare-Checkmark Episodes */}
               <section className="pt-2 pb-4 divide-y divide-white/[0.06]">
@@ -1018,18 +1017,6 @@ export function ShowDetailView({ showId }: { showId: string }) {
 
                       {isOpen && (
                         <div className="divide-y divide-white/[0.06] pt-1">
-                          {(seasonDone || Boolean(progress?.seasonFinishedAt?.[season.number]) || Boolean(progress?.seasonRatings?.[season.number])) && (
-                            <div className="pb-2.5 pt-1">
-                              <CompactFinishedDateRow
-                                variant="inline"
-                                label={`Season ${season.number} finished`}
-                                finishedAt={progress?.seasonFinishedAt?.[season.number]}
-                                onChangeDate={(ymd) =>
-                                  setSeasonFinishedDate(show.id, season.number, ymd)
-                                }
-                              />
-                            </div>
-                          )}
                           {season.episodes.map((ep) => {
                             const epKey = getEpisodeKey(ep.season, ep.number);
                             const count = progress?.episodeCounts?.[epKey] || 0;
