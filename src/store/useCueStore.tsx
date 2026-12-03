@@ -115,6 +115,7 @@ import {
   getReadUnitsAverage,
   getSeasonEpisodeAverage,
   getShowCalculatedAverage,
+  roundRatingTenth,
 } from '../utils/ratings';
 import {
   cleanDisplayGenres,
@@ -1967,6 +1968,15 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         if (typeof rating === 'number' && rating > 0) {
           nextSeasonRatings[seasonNumber] = rating;
           nextSeasonSources[seasonNumber] = source;
+        } else if (show && existing?.seasonRatingSource?.[seasonNumber] !== 'auto') {
+          const epAvg = getSeasonEpisodeAverage(show, seasonNumber, existing);
+          if (epAvg && epAvg.count > 0) {
+            nextSeasonRatings[seasonNumber] = roundRatingTenth(epAvg.avg);
+            nextSeasonSources[seasonNumber] = 'auto';
+          } else {
+            delete nextSeasonRatings[seasonNumber];
+            delete nextSeasonSources[seasonNumber];
+          }
         } else {
           delete nextSeasonRatings[seasonNumber];
           delete nextSeasonSources[seasonNumber];
@@ -2015,14 +2025,35 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
       commitState((prev) => {
         const show = prev.shows[showId];
         if (!show || seasons.length === 0) return prev;
-        const totalEpisodes = seasons.reduce((sum, s) => sum + s.episodes.length, 0);
+        const prevSeasonByNum = new Map(show.seasons.map((s) => [s.number, s] as const));
+        const mergedSeasons: Season[] = seasons.map((incoming) => {
+          const prevSeason = prevSeasonByNum.get(incoming.number);
+          const name = incoming.name || prevSeason?.name;
+          const posterUrl = incoming.posterUrl || prevSeason?.posterUrl;
+          const overview = incoming.overview || prevSeason?.overview;
+          const airDate = incoming.airDate || prevSeason?.airDate;
+          const rating =
+            typeof incoming.rating === 'number' && incoming.rating > 0
+              ? incoming.rating
+              : prevSeason?.rating;
+          return {
+            number: incoming.number,
+            ...(name ? { name } : {}),
+            ...(posterUrl ? { posterUrl } : {}),
+            ...(overview ? { overview } : {}),
+            ...(airDate ? { airDate } : {}),
+            ...(typeof rating === 'number' && rating > 0 ? { rating } : {}),
+            episodes: incoming.episodes,
+          };
+        });
+        const totalEpisodes = mergedSeasons.reduce((sum, s) => sum + s.episodes.length, 0);
         return {
           ...prev,
           shows: {
             ...prev.shows,
             [showId]: {
               ...show,
-              seasons,
+              seasons: mergedSeasons,
               totalEpisodes: totalEpisodes > 0 ? totalEpisodes : show.totalEpisodes,
               runtimeAvg: runtimeAvg || show.runtimeAvg,
               cast: cast && cast.length > 0 && show.cast.length === 0 ? cast : show.cast,

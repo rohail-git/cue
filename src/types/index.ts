@@ -109,6 +109,11 @@ export interface Episode {
 
 export interface Season {
   number: number;
+  name?: string;
+  posterUrl?: string;
+  overview?: string;
+  airDate?: string;
+  rating?: number;
   episodes: Episode[];
 }
 

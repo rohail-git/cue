@@ -5462,7 +5462,7 @@ export async function fetchSingleComicIssueDetail(
 
 async function hydrateTvMazeShow(item: LiveSearchResult): Promise<Show> {
   const res = await fetch(
-    `https://api.tvmaze.com/shows/${item.externalId}?embed[]=episodes&embed[]=cast`
+    `https://api.tvmaze.com/shows/${item.externalId}?embed[]=episodes&embed[]=cast&embed[]=seasons`
   );
   if (!res.ok) return fallbackShowFromSearch(item);
   const data = await res.json();
@@ -5481,6 +5481,36 @@ async function hydrateTvMazeShow(item: LiveSearchResult): Promise<Show> {
     // ignore
   }
 
+  const rawSeasons = (data._embedded?.seasons || []) as Array<{
+    number?: number;
+    name?: string;
+    premiereDate?: string;
+    summary?: string;
+    image?: { medium?: string; original?: string };
+  }>;
+  const tvMazeSeasonMeta = new Map<
+    number,
+    {
+      name?: string;
+      posterUrl?: string;
+      overview?: string;
+      airDate?: string;
+    }
+  >();
+  for (const rawSeason of rawSeasons) {
+    if (!rawSeason.number || rawSeason.number <= 0) continue;
+    const cleanName = (rawSeason.name || '').trim();
+    const cleanOverview = stripHtml(rawSeason.summary).trim();
+    const cleanPoster = rawSeason.image?.original || rawSeason.image?.medium || '';
+    const cleanAirDate = (rawSeason.premiereDate || '').trim();
+    tvMazeSeasonMeta.set(rawSeason.number, {
+      ...(cleanName ? { name: cleanName } : {}),
+      ...(cleanPoster ? { posterUrl: cleanPoster } : {}),
+      ...(cleanOverview ? { overview: cleanOverview } : {}),
+      ...(cleanAirDate ? { airDate: cleanAirDate } : {}),
+    });
+  }
+
   const rawEps = (data._embedded?.episodes || []) as Array<{
     season: number;
     number: number;
@@ -5495,7 +5525,14 @@ async function hydrateTvMazeShow(item: LiveSearchResult): Promise<Show> {
   const seasonMap = new Map<number, Season>();
   for (const ep of rawEps) {
     if (!ep.season || !ep.number) continue;
-    if (!seasonMap.has(ep.season)) seasonMap.set(ep.season, { number: ep.season, episodes: [] });
+    if (!seasonMap.has(ep.season)) {
+      const meta = tvMazeSeasonMeta.get(ep.season);
+      seasonMap.set(ep.season, {
+        number: ep.season,
+        ...(meta || {}),
+        episodes: [],
+      });
+    }
     seasonMap.get(ep.season)!.episodes.push({
       id: `${item.id}-s${ep.season}e${ep.number}`,
       season: ep.season,
@@ -5566,13 +5603,25 @@ async function hydrateTmdbShow(item: LiveSearchResult, apiKey?: string): Promise
     episode_run_time?: number[];
     networks?: Array<{ name: string }>;
     number_of_episodes?: number;
-    seasons?: Array<{ season_number: number }>;
+    seasons?: Array<{
+      season_number: number;
+      name?: string;
+      poster_path?: string;
+      overview?: string;
+      air_date?: string;
+      vote_average?: number;
+    }>;
     credits?: {
       cast?: Array<{ id: number; name: string; character: string; profile_path?: string }>;
     };
   } | null = null;
   let seasonResponses: Array<{
     season_number: number;
+    name?: string;
+    poster_path?: string;
+    overview?: string;
+    air_date?: string;
+    vote_average?: number;
     episodes?: Array<{
       season_number: number;
       episode_number: number;
@@ -5616,11 +5665,30 @@ async function hydrateTmdbShow(item: LiveSearchResult, apiKey?: string): Promise
 
   if (!data) return fallbackShowFromSearch(item);
 
+  const metaSeasonByNum = new Map(
+    (data.seasons || []).map((s) => [s.season_number, s] as const)
+  );
   const seasons: Season[] = [];
   for (const sData of seasonResponses) {
     if (!sData || !Array.isArray(sData.episodes)) continue;
+    const metaS = metaSeasonByNum.get(sData.season_number);
+    const rawName = (sData.name || metaS?.name || '').trim();
+    const posterPath = sData.poster_path || metaS?.poster_path;
+    const overview = (sData.overview || metaS?.overview || '').trim();
+    const airDate = (sData.air_date || metaS?.air_date || '').trim();
+    const rawVote =
+      typeof sData.vote_average === 'number' && sData.vote_average > 0
+        ? sData.vote_average
+        : typeof metaS?.vote_average === 'number' && metaS.vote_average > 0
+          ? metaS.vote_average
+          : undefined;
     seasons.push({
       number: sData.season_number,
+      ...(rawName ? { name: rawName } : {}),
+      ...(posterPath ? { posterUrl: `https://image.tmdb.org/t/p/w500${posterPath}` } : {}),
+      ...(overview ? { overview } : {}),
+      ...(airDate ? { airDate } : {}),
+      ...(rawVote !== undefined ? { rating: Number(rawVote.toFixed(1)) } : {}),
       episodes: sData.episodes.map(
         (ep: {
           season_number: number;

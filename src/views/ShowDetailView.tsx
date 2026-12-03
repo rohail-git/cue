@@ -41,6 +41,7 @@ import {
   formatRating,
   getSeasonEpisodeAverage,
   getShowCalculatedAverage,
+  roundRatingTenth,
 } from '../utils/ratings';
 import {
   cleanDisplayGenres,
@@ -56,6 +57,13 @@ import {
 } from '../utils/stats';
 
 const sessionDetailModeByShowId = new Map<string, DetailCardMode>();
+
+function getSeasonCustomSubtitle(season: Season): string | undefined {
+  const trimmed = (season.name || '').trim();
+  if (!trimmed) return undefined;
+  if (new RegExp(`^(season|series)\\s*0*${season.number}$`, 'i').test(trimmed)) return undefined;
+  return trimmed;
+}
 
 export function ShowDetailView({ showId }: { showId: string }) {
   const {
@@ -107,6 +115,8 @@ export function ShowDetailView({ showId }: { showId: string }) {
   const [rewatchStepperEp, setRewatchStepperEp] = useState<string | null>(null);
   const [activeEpisodeDrawer, setActiveEpisodeDrawer] = useState<Episode | null>(null);
   const [epNoteText, setEpNoteText] = useState('');
+  const [activeSeasonDrawer, setActiveSeasonDrawer] = useState<number | null>(null);
+  const [seasonNoteText, setSeasonNoteText] = useState('');
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [lightboxOverride, setLightboxOverride] = useState<{
     src: string;
@@ -115,6 +125,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
   } | null>(null);
 
   useModalBackHandler(Boolean(activeEpisodeDrawer), () => setActiveEpisodeDrawer(null));
+  useModalBackHandler(activeSeasonDrawer !== null, () => setActiveSeasonDrawer(null));
   useModalBackHandler(listPickerOpen, () => setListPickerOpen(false));
   const [detailMode, setDetailMode] = useState<DetailCardMode>(
     () => sessionDetailModeByShowId.get(showId) || state.settings.detailMode || 'simple'
@@ -137,6 +148,10 @@ export function ShowDetailView({ showId }: { showId: string }) {
   }, [showId]);
 
   const enrichedAnimeRef = useRef<Set<string>>(new Set());
+  const hydratedSeasonMetaRef = useRef<Set<string>>(new Set());
+  const hasSeasonMeta = Boolean(
+    show?.seasons.some((s) => Boolean(s.posterUrl || s.overview || s.airDate))
+  );
 
   useEffect(() => {
     if (!show || !show.anilistId || show.seasons.length > 1) return;
@@ -177,6 +192,49 @@ export function ShowDetailView({ showId }: { showId: string }) {
     };
   }, [show, updateShowEpisodes]);
 
+  // Silently backfill seasonal posters, names, air dates, and synopses for cached shows
+  useEffect(() => {
+    if (!show || hasSeasonMeta) return;
+    if (!show.tmdbId && !show.tvmazeId) return;
+    if (hydratedSeasonMetaRef.current.has(show.id)) return;
+    hydratedSeasonMetaRef.current.add(show.id);
+
+    let cancelled = false;
+    hydrateLiveShow(
+      {
+        id: show.id,
+        source: show.tmdbId ? 'tmdb' : 'tvmaze',
+        externalId: String(show.tmdbId || show.tvmazeId),
+        domain: 'watch',
+        kind: 'show',
+        mediaType: show.mediaType,
+        title: show.title,
+        subtitle: show.network || 'Streaming',
+        year: show.year,
+        posterUrl: show.posterUrl,
+        backdropUrl: show.backdropUrl,
+        rating: show.rating,
+        overview: show.overview,
+        genres: show.genres,
+      },
+      state.settings.tmdbApiKey
+    )
+      .then((fresh) => {
+        if (cancelled) return;
+        if (fresh.seasons.some((s) => Boolean(s.posterUrl || s.overview || s.airDate || s.name))) {
+          updateShowEpisodes(show.id, fresh.seasons, fresh.cast, fresh.runtimeAvg);
+        }
+      })
+      .catch(() => {
+        // Non-blocking background enhancement
+      });
+    return () => {
+      cancelled = true;
+    };
+    // Depend only on primitive flags so updating show.seasons does not cancel in-flight hydration
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [show?.id, show?.tmdbId, show?.tvmazeId, hasSeasonMeta, state.settings.tmdbApiKey, updateShowEpisodes]);
+
   const handleDetailModeChange = (nextMode: DetailCardMode) => {
     sessionDetailModeByShowId.set(showId, nextMode);
     setDetailMode(nextMode);
@@ -215,41 +273,76 @@ export function ShowDetailView({ showId }: { showId: string }) {
     const epAvg = getSeasonEpisodeAverage(show, season.number, progress);
     const seasonRating = progress?.seasonRatings?.[season.number];
     const seasonSource = progress?.seasonRatingSource?.[season.number];
+    const customSubtitle = getSeasonCustomSubtitle(season);
+    const seasonPoster = season.posterUrl || show.posterUrl;
     const showSeasonSuggestion =
       (epAvg && sp.airedTotal > 0 && sp.watched === sp.airedTotal && !seasonRating) ||
       (detailMode === 'advanced' && (Boolean(epAvg) || Boolean(seasonRating) || sp.watched > 0));
 
     return (
       <div key={season.number}>
-        <div className="flex items-center justify-between mb-2.5">
-          {showDropdownOnMobile && show.seasons.length > 1 ? (
-            <div className="relative inline-flex items-center">
-              <select
-                value={season.number}
-                onChange={(e) => setSelectedSeason(Number(e.target.value))}
-                aria-label="Select season"
-                className="appearance-none bg-transparent font-display font-bold text-[18px] text-ink pr-6 py-0.5 cursor-pointer outline-none"
-              >
-                {show.seasons.map((s) => (
-                  <option key={s.number} value={s.number} className="bg-surface text-ink">
-                    Season {s.number}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-4 h-4 text-ink-dim pointer-events-none -ml-5" />
-            </div>
-          ) : (
-            <h3 className="font-display font-bold text-[18px] text-ink">
-              Season {season.number}
-            </h3>
-          )}
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSeasonNoteText('');
+                setActiveSeasonDrawer(season.number);
+              }}
+              aria-label={`Open Season ${season.number} details`}
+              className="w-[34px] h-[50px] rounded-lg overflow-hidden bg-surface border border-white/10 shrink-0 hover:border-brand/50 transition-colors"
+            >
+              <MediaImage
+                src={seasonPoster}
+                alt={`Season ${season.number}`}
+                className="w-full h-full object-cover"
+              />
+            </button>
 
-          <div className="flex items-center gap-2.5">
+            <div className="min-w-0">
+              {showDropdownOnMobile && show.seasons.length > 1 ? (
+                <div className="relative inline-flex items-center">
+                  <select
+                    value={season.number}
+                    onChange={(e) => setSelectedSeason(Number(e.target.value))}
+                    aria-label="Select season"
+                    className="appearance-none bg-transparent font-display font-bold text-[18px] text-ink pr-6 py-0.5 cursor-pointer outline-none"
+                  >
+                    {show.seasons.map((s) => (
+                      <option key={s.number} value={s.number} className="bg-surface text-ink">
+                        Season {s.number}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-4 h-4 text-ink-dim pointer-events-none -ml-5" />
+                </div>
+              ) : (
+                <h3 className="font-display font-bold text-[18px] text-ink">
+                  Season {season.number}
+                </h3>
+              )}
+              {customSubtitle && (
+                <p className="text-[11px] text-ink-dim truncate">{customSubtitle}</p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
             {sp.seasonRewatch > 1 && (
               <span className="text-[15px] font-bold text-watched tabular-nums">
                 x{sp.seasonRewatch}
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => {
+                setSeasonNoteText('');
+                setActiveSeasonDrawer(season.number);
+              }}
+              className="text-xs font-semibold px-2.5 py-1 rounded-full bg-surface border border-white/[0.08] text-ink-dim hover:text-ink transition-colors"
+            >
+              Details
+            </button>
             <button
               type="button"
               onClick={() => markSeasonWatched(show.id, season.number, true)}
@@ -768,6 +861,46 @@ export function ShowDetailView({ showId }: { showId: string }) {
                   promptLabel={show.mediaType === 'anime' ? 'Rate this anime' : 'Rate this show'}
                   ariaPrefix={`Rate ${show.title}`}
                 />
+                {showCalcAvg && showCalcAvg.count > 0 && (() => {
+                  const unitWord =
+                    showCalcAvg.count === 1
+                      ? showCalcAvg.basis.replace(/s$/, '')
+                      : showCalcAvg.basis;
+                  const suggestedShow = roundRatingTenth(showCalcAvg.avg);
+                  if (progress?.ratingSource === 'auto') {
+                    return (
+                      <p className="mt-2 px-1 text-[11px] text-ink-dim flex items-center justify-between gap-2">
+                        <span>
+                          Auto-averaged from {showCalcAvg.count} {unitWord}
+                        </span>
+                        <span className="tabular-nums text-ink-faint">
+                          {showCalcAvg.avg.toFixed(2)} avg
+                        </span>
+                      </p>
+                    );
+                  }
+                  if (!progress?.rating || Math.abs(progress.rating - suggestedShow) >= 0.05) {
+                    return (
+                      <div className="mt-2 rounded-2xl bg-surface border border-white/[0.06] px-3.5 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[11.5px] text-ink-dim">
+                          Calculated from {showCalcAvg.count} {unitWord}:{' '}
+                          <span className="text-brand font-semibold tabular-nums">
+                            {suggestedShow.toFixed(1)} ★
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => rateShow(show.id, suggestedShow, 'auto')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-brand text-brand-ink text-[11px] font-semibold hover:opacity-90 transition-opacity shrink-0"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Use auto</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
               </section>
 
               {/* Simple Accordion Seasons & Bare-Checkmark Episodes */}
@@ -776,29 +909,84 @@ export function ShowDetailView({ showId }: { showId: string }) {
                   const sp = getSeasonProgress(show, season.number, progress);
                   const isOpen = Boolean(expandedSeasons[season.number]);
                   const seasonDone = sp.airedTotal > 0 && sp.watched >= sp.airedTotal;
+                  const seasonRating = progress?.seasonRatings?.[season.number];
+                  const customSubtitle = getSeasonCustomSubtitle(season);
+                  const seasonAirYear = season.airDate?.slice(0, 4) || '';
+                  const seasonPoster = season.posterUrl || show.posterUrl;
                   return (
                     <div key={season.number} className="py-2">
-                      <div className="flex items-center justify-between gap-3 py-1.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedSeasons((prev) => ({
-                              ...prev,
-                              [season.number]: !prev[season.number],
-                            }))
-                          }
-                          aria-expanded={isOpen}
-                          className="flex items-center gap-1.5 font-display font-bold text-[15px] text-ink text-left"
-                        >
-                          <span>Season {season.number}</span>
-                          {isOpen ? (
-                            <ChevronUp className="w-4 h-4 text-ink-dim" />
-                          ) : (
-                            <ChevronDown className="w-4 h-4 text-ink-dim" />
-                          )}
-                        </button>
+                      <div className="flex items-center justify-between gap-2.5 py-1.5">
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSeasonNoteText('');
+                              setActiveSeasonDrawer(season.number);
+                            }}
+                            aria-label={`Open Season ${season.number} poster and details`}
+                            className="w-[42px] h-[62px] rounded-lg overflow-hidden bg-surface border border-white/[0.08] shrink-0 hover:border-brand/50 transition-colors"
+                          >
+                            <MediaImage
+                              src={seasonPoster}
+                              alt={`Season ${season.number} poster`}
+                              className="w-full h-full object-cover"
+                            />
+                          </button>
 
-                        <div className="flex items-center gap-3 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedSeasons((prev) => ({
+                                ...prev,
+                                [season.number]: !prev[season.number],
+                              }))
+                            }
+                            aria-expanded={isOpen}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <div className="flex items-center gap-1.5 font-display font-bold text-[15px] text-ink">
+                              <span>Season {season.number}</span>
+                              {isOpen ? (
+                                <ChevronUp className="w-4 h-4 text-ink-dim shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 text-ink-dim shrink-0" />
+                              )}
+                            </div>
+                            {(customSubtitle || seasonAirYear) && (
+                              <p className="text-[11.5px] text-ink-dim truncate mt-0.5">
+                                {[customSubtitle, seasonAirYear].filter(Boolean).join(' · ')}
+                              </p>
+                            )}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSeasonNoteText('');
+                              setActiveSeasonDrawer(season.number);
+                            }}
+                            aria-label={`Rate or log Season ${season.number}`}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold transition-colors ${
+                              typeof seasonRating === 'number' && seasonRating > 0
+                                ? 'bg-brand/12 border border-brand/25 text-brand'
+                                : 'bg-surface border border-white/[0.08] text-ink-dim hover:text-ink'
+                            }`}
+                          >
+                            <Star
+                              className={`w-3 h-3 ${
+                                typeof seasonRating === 'number' && seasonRating > 0
+                                  ? 'fill-brand text-brand'
+                                  : ''
+                              }`}
+                            />
+                            <span className="tabular-nums">
+                              {typeof seasonRating === 'number' && seasonRating > 0
+                                ? formatRating(seasonRating)
+                                : 'Rate'}
+                            </span>
+                          </button>
                           <span
                             className={`text-xs font-semibold tabular-nums ${
                               seasonDone ? 'text-watched' : 'text-ink-dim'
@@ -1405,6 +1593,277 @@ export function ShowDetailView({ showId }: { showId: string }) {
                   className="w-full py-2.5 rounded-full bg-brand text-brand-ink text-sm font-semibold disabled:opacity-40"
                 >
                   Save episode note
+                </button>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Season Detail Sheet: Poster, Info, Rating, Finished Date & Journal Notes */}
+      {activeSeasonDrawer !== null && (() => {
+        const seasonObj = show.seasons.find((s) => s.number === activeSeasonDrawer);
+        if (!seasonObj) return null;
+        const sp = getSeasonProgress(show, seasonObj.number, progress);
+        const epAvg = getSeasonEpisodeAverage(show, seasonObj.number, progress);
+        const seasonRating = progress?.seasonRatings?.[seasonObj.number];
+        const seasonSource = progress?.seasonRatingSource?.[seasonObj.number];
+        const seasonContext = `Season ${seasonObj.number}`;
+        const savedSeasonNotes = state.journalEntries.filter(
+          (entry) => entry.mediaId === show.id && entry.contextLabel === seasonContext
+        );
+        const customSubtitle = getSeasonCustomSubtitle(seasonObj);
+        const seasonPoster = seasonObj.posterUrl || show.posterUrl;
+        const seasonAirLabel = seasonObj.airDate ? formatAirDate(seasonObj.airDate) : '';
+        const seasonDone = sp.airedTotal > 0 && sp.watched >= sp.airedTotal;
+        const suggestedFromEps = epAvg ? roundRatingTenth(epAvg.avg) : undefined;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/75 backdrop-blur-sm p-0 md:p-4"
+            onClick={() => setActiveSeasonDrawer(null)}
+          >
+            <div
+              className="w-full md:max-w-md max-h-[88dvh] overflow-y-auto bg-surface-raised border border-white/10 rounded-t-[26px] md:rounded-[24px] p-5 shadow-2xl space-y-4 animate-sheet-up"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start gap-3.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!seasonPoster) return;
+                    setLightboxOverride({
+                      src: seasonPoster,
+                      title: customSubtitle
+                        ? `${show.title} · Season ${seasonObj.number}: ${customSubtitle}`
+                        : `${show.title} · Season ${seasonObj.number}`,
+                      subtitle: [
+                        seasonAirLabel,
+                        `${seasonObj.episodes.length} ${seasonObj.episodes.length === 1 ? 'episode' : 'episodes'}`,
+                        typeof seasonObj.rating === 'number' && seasonObj.rating > 0
+                          ? `${seasonObj.rating.toFixed(1)}/10`
+                          : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
+                    });
+                    setLightboxOpen(true);
+                  }}
+                  aria-label={`View Season ${seasonObj.number} poster fullscreen`}
+                  className="w-24 sm:w-28 aspect-[2/3] rounded-xl overflow-hidden bg-surface border border-white/10 shrink-0 cursor-zoom-in relative group"
+                >
+                  <MediaImage
+                    src={seasonPoster}
+                    alt={`Season ${seasonObj.number} poster`}
+                    className="w-full h-full object-cover"
+                  />
+                  {seasonPoster && (
+                    <span className="absolute right-1.5 bottom-1.5 w-6 h-6 rounded-full bg-black/65 border border-white/15 flex items-center justify-center text-white opacity-90 group-hover:opacity-100">
+                      <Maximize2 className="w-3 h-3" />
+                    </span>
+                  )}
+                </button>
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-brand tabular-nums">
+                      SEASON {seasonObj.number}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSeasonDrawer(null)}
+                      aria-label="Close season details"
+                      className="h-8 w-8 rounded-full bg-white/8 flex items-center justify-center text-ink-dim shrink-0 -mt-1 -mr-1"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <h3 className="font-display font-bold text-lg text-ink leading-snug">
+                    {customSubtitle || `${show.title} · Season ${seasonObj.number}`}
+                  </h3>
+
+                  {customSubtitle && (
+                    <p className="text-xs text-ink-dim truncate mt-0.5">{show.title}</p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-dim mt-1.5">
+                    {seasonAirLabel && <span>{seasonAirLabel}</span>}
+                    {seasonAirLabel && <span>·</span>}
+                    <span className="tabular-nums">
+                      {seasonObj.episodes.length}{' '}
+                      {seasonObj.episodes.length === 1 ? 'episode' : 'episodes'}
+                    </span>
+                    {sp.unreleased > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-white/[0.07] text-[10px] font-semibold text-ink-dim">
+                        {sp.unreleased} upcoming
+                      </span>
+                    )}
+                    {typeof seasonObj.rating === 'number' && seasonObj.rating > 0 && (
+                      <span className="inline-flex items-center gap-1 text-brand font-semibold tabular-nums">
+                        · <Star className="w-3 h-3 fill-brand" />
+                        {seasonObj.rating.toFixed(1)}/10
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {seasonObj.overview && (
+                <p className="text-xs text-ink-dim leading-relaxed">{seasonObj.overview}</p>
+              )}
+
+              <div className="p-3.5 rounded-2xl bg-surface border border-white/8 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm font-medium text-ink">Season progress</span>
+                    {sp.seasonRewatch > 1 && (
+                      <span className="text-xs font-bold text-watched tabular-nums">
+                        x{sp.seasonRewatch}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span
+                      className={`text-xs font-semibold tabular-nums ${
+                        seasonDone ? 'text-watched' : 'text-ink-dim'
+                      }`}
+                    >
+                      {sp.watched}/{sp.unreleased > 0 ? `${sp.airedTotal} aired` : sp.total}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => markSeasonWatched(show.id, seasonObj.number, true)}
+                      className="text-xs font-semibold px-3 py-1 rounded-full bg-brand text-brand-ink hover:opacity-90 transition-opacity"
+                    >
+                      {seasonDone ? '+1 Rewatch' : 'Mark season watched'}
+                    </button>
+                  </div>
+                </div>
+                <div className="h-[3.5px] w-full rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-watched transition-all duration-300"
+                    style={{ width: `${Math.round(sp.ratio * 100)}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-surface border border-white/8 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm font-medium text-ink">
+                      Season {seasonObj.number} rating
+                    </span>
+                    {typeof seasonRating === 'number' && seasonRating > 0 && seasonSource === 'auto' && (
+                      <span className="px-2 py-0.5 rounded-full bg-brand/15 text-brand text-[10px] font-semibold">
+                        Auto avg
+                      </span>
+                    )}
+                    {typeof seasonRating === 'number' &&
+                      seasonRating > 0 &&
+                      seasonSource !== 'auto' &&
+                      Boolean(epAvg) && (
+                        <span className="px-2 py-0.5 rounded-full bg-white/[0.08] text-ink-dim text-[10px] font-semibold">
+                          Manual
+                        </span>
+                      )}
+                  </div>
+                  <RatingControl
+                    value={seasonRating}
+                    onChange={(r) => rateSeason(show.id, seasonObj.number, r, 'manual')}
+                    labelPrefix={`Rate Season ${seasonObj.number}`}
+                    allowClear={Boolean(seasonRating && (seasonSource !== 'auto' || !epAvg))}
+                  />
+                </div>
+
+                {epAvg && epAvg.count > 0 && suggestedFromEps !== undefined && (
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06] text-[11px] text-ink-dim">
+                    {seasonSource === 'auto' ? (
+                      <span>
+                        Averaged from {epAvg.count}{' '}
+                        {epAvg.count === 1 ? 'rated episode' : 'rated episodes'} · Tap stars to
+                        override
+                      </span>
+                    ) : (
+                      <>
+                        <span>
+                          Episode avg:{' '}
+                          <span className="text-brand font-semibold tabular-nums">
+                            {epAvg.avg.toFixed(2)}
+                          </span>{' '}
+                          ({epAvg.count} {epAvg.count === 1 ? 'ep' : 'eps'})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            rateSeason(show.id, seasonObj.number, suggestedFromEps, 'auto')
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-brand text-brand-ink font-semibold hover:opacity-90 transition-opacity shrink-0"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Use {suggestedFromEps.toFixed(1)}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <CompactFinishedDateRow
+                variant="drawer"
+                label={`Season ${seasonObj.number} finished`}
+                finishedAt={progress?.seasonFinishedAt?.[seasonObj.number]}
+                onChangeDate={(ymd) => setSeasonFinishedDate(show.id, seasonObj.number, ymd)}
+              />
+
+              {savedSeasonNotes.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint">
+                    Your {seasonContext} notes
+                  </p>
+                  {savedSeasonNotes.slice(0, 3).map((note) => (
+                    <div
+                      key={note.id}
+                      className="rounded-xl bg-surface border border-white/[0.06] px-3 py-2 text-xs text-ink leading-relaxed"
+                    >
+                      {note.text}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!seasonNoteText.trim()) return;
+                  addJournalEntry({
+                    domain: 'watch',
+                    mediaKind: 'show',
+                    mediaId: show.id,
+                    mediaTitle: show.title,
+                    mediaPoster: seasonPoster,
+                    contextLabel: seasonContext,
+                    text: seasonNoteText.trim(),
+                    rating: seasonRating ?? progress?.rating,
+                    mood: progress?.mood,
+                  });
+                  setSeasonNoteText('');
+                }}
+                className="space-y-2.5"
+              >
+                <textarea
+                  rows={2}
+                  value={seasonNoteText}
+                  onChange={(e) => setSeasonNoteText(e.target.value)}
+                  placeholder={`Write a private note about ${seasonContext}…`}
+                  className="w-full rounded-xl bg-surface border border-white/10 p-3 text-sm text-ink outline-none focus:border-brand resize-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!seasonNoteText.trim()}
+                  className="w-full py-2.5 rounded-full bg-brand text-brand-ink text-sm font-semibold disabled:opacity-40"
+                >
+                  Save season note
                 </button>
               </form>
             </div>

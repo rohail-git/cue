@@ -34,29 +34,91 @@ export function getSeasonEpisodeAverage(
   };
 }
 
+export function getEffectiveSeasonRating(
+  show: Show,
+  seasonNumber: number,
+  progress?: ShowProgress
+): { rating: number; source: RatingSource; episodeCount: number } | null {
+  const epAvg = getSeasonEpisodeAverage(show, seasonNumber, progress);
+  const seasonRating = progress?.seasonRatings?.[seasonNumber];
+  const seasonSource = progress?.seasonRatingSource?.[seasonNumber];
+
+  if (typeof seasonRating === 'number' && seasonRating > 0 && seasonSource !== 'auto') {
+    return {
+      rating: seasonRating,
+      source: 'manual',
+      episodeCount: epAvg?.count || 0,
+    };
+  }
+  if (epAvg && epAvg.count > 0) {
+    return {
+      rating: epAvg.avg,
+      source: 'auto',
+      episodeCount: epAvg.count,
+    };
+  }
+  if (typeof seasonRating === 'number' && seasonRating > 0) {
+    return {
+      rating: seasonRating,
+      source: seasonSource || 'manual',
+      episodeCount: 0,
+    };
+  }
+  return null;
+}
+
 export function getShowCalculatedAverage(
   show: Show,
   progress?: ShowProgress
 ): { avg: number; count: number; basis: 'episodes' | 'seasons' } | null {
-  const epRatings = Object.values(progress?.episodeRatings || {}).filter(
-    (r): r is number => typeof r === 'number' && r > 0
-  );
-  if (epRatings.length > 0) {
+  const hasManualSeasonRating = show.seasons.some((s) => {
+    const r = progress?.seasonRatings?.[s.number];
+    const src = progress?.seasonRatingSource?.[s.number];
+    return typeof r === 'number' && r > 0 && src !== 'auto';
+  });
+
+  const validEpRatings: number[] = [];
+  for (const season of show.seasons) {
+    for (const ep of season.episodes) {
+      const r = progress?.episodeRatings?.[getEpisodeKey(ep.season, ep.number)];
+      if (typeof r === 'number' && r > 0) {
+        validEpRatings.push(r);
+      }
+    }
+  }
+
+  if (!hasManualSeasonRating && validEpRatings.length > 0) {
     return {
-      avg: epRatings.reduce((s, r) => s + r, 0) / epRatings.length,
-      count: epRatings.length,
+      avg: validEpRatings.reduce((s, r) => s + r, 0) / validEpRatings.length,
+      count: validEpRatings.length,
       basis: 'episodes',
     };
   }
-  const sRatings = Object.entries(progress?.seasonRatings || {})
-    .filter(([sNum]) => show.seasons.some((s) => s.number === Number(sNum)))
-    .map(([, r]) => r)
-    .filter((r): r is number => typeof r === 'number' && r > 0);
-  if (sRatings.length > 0) {
+
+  const effectiveSeasonRatings: number[] = [];
+  for (const season of show.seasons) {
+    const effective = getEffectiveSeasonRating(show, season.number, progress);
+    if (effective && effective.rating > 0) {
+      effectiveSeasonRatings.push(effective.rating);
+    }
+  }
+
+  if (effectiveSeasonRatings.length > 0) {
     return {
-      avg: sRatings.reduce((s, r) => s + r, 0) / sRatings.length,
-      count: sRatings.length,
+      avg: effectiveSeasonRatings.reduce((s, r) => s + r, 0) / effectiveSeasonRatings.length,
+      count: effectiveSeasonRatings.length,
       basis: 'seasons',
+    };
+  }
+
+  const legacyEpRatings = Object.values(progress?.episodeRatings || {}).filter(
+    (r): r is number => typeof r === 'number' && r > 0
+  );
+  if (legacyEpRatings.length > 0) {
+    return {
+      avg: legacyEpRatings.reduce((s, r) => s + r, 0) / legacyEpRatings.length,
+      count: legacyEpRatings.length,
+      basis: 'episodes',
     };
   }
   return null;
