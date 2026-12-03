@@ -108,6 +108,11 @@ export function ShowDetailView({ showId }: { showId: string }) {
   const [activeEpisodeDrawer, setActiveEpisodeDrawer] = useState<Episode | null>(null);
   const [epNoteText, setEpNoteText] = useState('');
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [lightboxOverride, setLightboxOverride] = useState<{
+    src: string;
+    title: string;
+    subtitle?: string;
+  } | null>(null);
 
   useModalBackHandler(Boolean(activeEpisodeDrawer), () => setActiveEpisodeDrawer(null));
   useModalBackHandler(listPickerOpen, () => setListPickerOpen(false));
@@ -1188,14 +1193,18 @@ export function ShowDetailView({ showId }: { showId: string }) {
 
       <CoverLightbox
         open={lightboxOpen}
-        src={show.posterUrl}
-        title={show.title}
+        src={lightboxOverride?.src || show.posterUrl}
+        title={lightboxOverride?.title || show.title}
         subtitle={
-          cleanDisplayGenres(show.genres).length > 0
+          lightboxOverride?.subtitle ??
+          (cleanDisplayGenres(show.genres).length > 0
             ? `${show.year} · ${cleanDisplayGenres(show.genres).slice(0, 2).join(', ')}`
-            : String(show.year)
+            : String(show.year))
         }
-        onClose={() => setLightboxOpen(false)}
+        onClose={() => {
+          setLightboxOpen(false);
+          setLightboxOverride(null);
+        }}
       />
 
       {/* Private Episode Note & Rewatch Drawer */}
@@ -1237,13 +1246,31 @@ export function ShowDetailView({ showId }: { showId: string }) {
               </div>
 
               {activeEpisodeDrawer.stillUrl && (
-                <div className="aspect-video w-full rounded-2xl overflow-hidden bg-surface border border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLightboxOverride({
+                      src: activeEpisodeDrawer.stillUrl,
+                      title: `${epCode} · ${activeEpisodeDrawer.title}`,
+                      subtitle: [
+                        show.title,
+                        formatAirDate(activeEpisodeDrawer.airdate),
+                        `${activeEpisodeDrawer.runtime}m`,
+                      ]
+                        .filter(Boolean)
+                        .join(' · '),
+                    });
+                    setLightboxOpen(true);
+                  }}
+                  aria-label={`View ${activeEpisodeDrawer.title} image fullscreen`}
+                  className="block w-full aspect-video rounded-2xl overflow-hidden bg-surface border border-white/[0.06] cursor-zoom-in"
+                >
                   <MediaImage
                     src={activeEpisodeDrawer.stillUrl}
                     alt={activeEpisodeDrawer.title}
                     className="w-full h-full object-cover"
                   />
-                </div>
+                </button>
               )}
 
               {activeEpisodeDrawer.overview && (

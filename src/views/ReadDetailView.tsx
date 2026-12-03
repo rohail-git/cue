@@ -46,7 +46,7 @@ import {
   formatDisplayTitle,
 } from '../services/mediaApi';
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
-import type { ChapterGroupMode, DetailCardMode } from '../types';
+import type { ChapterGroupMode, DetailCardMode, MangaVolumeMeta } from '../types';
 import {
   extractReadItemIsbn,
   getComicCollectionSummary,
@@ -139,11 +139,14 @@ export function ReadDetailView({ readId }: { readId: string }) {
   const [selectedUnit, setSelectedUnit] = useState<number>(1);
   const [unitPageStart, setUnitPageStart] = useState<number>(1);
   const [activeUnitDrawer, setActiveUnitDrawer] = useState<number | null>(null);
+  const [activeVolumeDrawer, setActiveVolumeDrawer] = useState<MangaVolumeMeta | null>(null);
   const [unitNoteText, setUnitNoteText] = useState('');
+  const [volNoteText, setVolNoteText] = useState('');
   const [variantNoteDraft, setVariantNoteDraft] = useState('');
   const [loadingUnitDetail, setLoadingUnitDetail] = useState(false);
 
   useModalBackHandler(activeUnitDrawer !== null, () => setActiveUnitDrawer(null));
+  useModalBackHandler(activeVolumeDrawer !== null, () => setActiveVolumeDrawer(null));
   useModalBackHandler(listPickerOpen, () => setListPickerOpen(false));
   const [hydratingIssues, setHydratingIssues] = useState(false);
   const [hydratingManga, setHydratingManga] = useState(false);
@@ -169,7 +172,9 @@ export function ReadDetailView({ readId }: { readId: string }) {
     setShowAllContainers(false);
     setShowAllFlatUnits(false);
     setActiveUnitDrawer(null);
+    setActiveVolumeDrawer(null);
     setUnitNoteText('');
+    setVolNoteText('');
     setHydratingManga(false);
     setHydratingVolumes(false);
   }, [readId, state.settings.detailMode]);
@@ -1187,21 +1192,11 @@ export function ReadDetailView({ readId }: { readId: string }) {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setLightboxOverride({
-                                src: issueThumb,
-                                title: primaryTitle,
-                                subtitle: [
-                                  item.title,
-                                  meta?.issueLabel || `Issue #${u}`,
-                                  meta?.releaseDate,
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · '),
-                              });
-                              setLightboxOpen(true);
+                              setUnitNoteText('');
+                              setActiveUnitDrawer(u);
                             }}
-                            aria-label={`View ${primaryTitle} cover fullscreen`}
-                            className="w-[44px] h-[64px] rounded-lg overflow-hidden bg-surface border border-white/10 shrink-0 cursor-zoom-in"
+                            aria-label={`Open ${primaryTitle} details`}
+                            className="w-[44px] h-[64px] rounded-lg overflow-hidden bg-surface border border-white/10 shrink-0 cursor-pointer"
                           >
                             <MediaImage
                               src={issueThumb}
@@ -1303,6 +1298,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
                         coverUrl?: string;
                         coverRegion?: 'us' | 'jp';
                         releaseDate?: string;
+                        isbn?: string;
                         startCh: number;
                         endCh: number;
                         nums: number[];
@@ -1325,6 +1321,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
                           coverUrl: vol.coverUrl,
                           coverRegion: vol.coverRegion,
                           releaseDate: vol.releaseDate,
+                          isbn: vol.isbn,
                           startCh,
                           endCh,
                           nums,
@@ -1368,6 +1365,16 @@ export function ReadDetailView({ readId }: { readId: string }) {
                                 ? expandedVolumes[vol.key]
                                 : vol.key === defaultVolKey;
                             const volThumb = vol.coverUrl || activeCover;
+                            const volMetaPayload: MangaVolumeMeta = {
+                              number: vol.number,
+                              title: vol.subtitle,
+                              startChapter: vol.startCh,
+                              endChapter: vol.endCh,
+                              coverUrl: volThumb,
+                              coverRegion: vol.coverRegion,
+                              releaseDate: vol.releaseDate,
+                              isbn: vol.isbn,
+                            };
 
                             return (
                               <div key={vol.key} className="py-2.5">
@@ -1376,22 +1383,11 @@ export function ReadDetailView({ readId }: { readId: string }) {
                                     type="button"
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      setLightboxOverride({
-                                        src: volThumb,
-                                        title: `${item.title} · ${vol.label}${
-                                          vol.subtitle ? ` — ${vol.subtitle}` : ''
-                                        }`,
-                                        subtitle: [
-                                          `Ch. ${vol.startCh}–${vol.endCh}`,
-                                          vol.releaseDate,
-                                        ]
-                                          .filter(Boolean)
-                                          .join(' · '),
-                                      });
-                                      setLightboxOpen(true);
+                                      setVolNoteText('');
+                                      setActiveVolumeDrawer(volMetaPayload);
                                     }}
-                                    aria-label={`View ${vol.label} cover fullscreen`}
-                                    className="w-[46px] h-[68px] rounded-lg overflow-hidden bg-surface border border-white/10 shrink-0 cursor-zoom-in"
+                                    aria-label={`Open ${vol.label} details`}
+                                    className="w-[46px] h-[68px] rounded-lg overflow-hidden bg-surface border border-white/10 shrink-0 cursor-pointer"
                                   >
                                     <MediaImage
                                       src={volThumb}
@@ -2072,21 +2068,11 @@ export function ReadDetailView({ readId }: { readId: string }) {
                       <button
                         type="button"
                         onClick={() => {
-                          setLightboxOverride({
-                            src: selThumb,
-                            title: selTitle,
-                            subtitle: [
-                              item.title,
-                              selMeta?.issueLabel || `Issue #${safeSelectedUnit}`,
-                              selMeta?.releaseDate,
-                            ]
-                              .filter(Boolean)
-                              .join(' · '),
-                          });
-                          setLightboxOpen(true);
+                          setUnitNoteText('');
+                          setActiveUnitDrawer(safeSelectedUnit);
                         }}
-                        aria-label={`Zoom ${selTitle} cover`}
-                        className="w-9 h-[54px] rounded-md overflow-hidden border border-white/10 bg-surface shrink-0 cursor-zoom-in"
+                        aria-label={`Open ${selTitle} details`}
+                        className="w-9 h-[54px] rounded-md overflow-hidden border border-white/10 bg-surface shrink-0 cursor-pointer"
                       >
                         <MediaImage
                           src={selThumb}
@@ -2271,6 +2257,10 @@ export function ReadDetailView({ readId }: { readId: string }) {
         const u = activeUnitDrawer;
         const done = completedSet.has(u);
         const meta = item.format === 'comic' ? item.issueDetails?.[u] : undefined;
+        const matchingVolume =
+          item.format === 'manga'
+            ? officialVolumes.find((v) => u >= v.startChapter && u <= v.endChapter)
+            : undefined;
         const unitLabel = item.unit === 'issues' ? `Issue #${u}` : `Chapter ${u}`;
         const unitContextLabel = item.unit === 'issues' ? `Issue #${u}` : `Ch. ${u}`;
         const displayTitle =
@@ -2284,7 +2274,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
         ]
           .filter(Boolean)
           .join(' · ');
-        const issueThumb = meta?.coverUrl || activeCover;
+        const issueThumb = meta?.coverUrl || matchingVolume?.coverUrl || activeCover;
         const unitRating = progress?.unitRatings?.[u];
         const savedUnitNotes = state.journalEntries.filter(
           (entry) => entry.mediaId === item.id && entry.contextLabel === unitContextLabel
@@ -2301,14 +2291,24 @@ export function ReadDetailView({ readId }: { readId: string }) {
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
-                  {item.format === 'comic' && (
+                  {issueThumb && (
                     <button
                       type="button"
                       onClick={() => {
                         setLightboxOverride({
                           src: issueThumb,
                           title: displayTitle,
-                          subtitle: [item.title, meta?.issueLabel || `Issue #${u}`, meta?.releaseDate]
+                          subtitle: [
+                            item.title,
+                            item.format === 'comic'
+                              ? meta?.issueLabel || `Issue #${u}`
+                              : matchingVolume
+                                ? `Volume ${matchingVolume.number}${
+                                    matchingVolume.title ? ` · ${matchingVolume.title}` : ''
+                                  }`
+                                : unitLabel,
+                            meta?.releaseDate || matchingVolume?.releaseDate,
+                          ]
                             .filter(Boolean)
                             .join(' · '),
                         });
@@ -2339,7 +2339,26 @@ export function ReadDetailView({ readId }: { readId: string }) {
                       <p className="text-xs text-ink-dim mt-1">{issueSub}</p>
                     )}
                     {item.format !== 'comic' && (
-                      <p className="text-xs text-ink-dim mt-1">{item.title}</p>
+                      <p className="text-xs text-ink-dim mt-1">
+                        {[item.title, item.creator].filter(Boolean).join(' · ')}
+                      </p>
+                    )}
+                    {matchingVolume && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveUnitDrawer(null);
+                          setVolNoteText('');
+                          setActiveVolumeDrawer(matchingVolume);
+                        }}
+                        className="mt-1.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-read/15 border border-read/30 text-[11px] font-semibold text-read hover:bg-read/25 transition-colors text-left"
+                      >
+                        <BookOpen className="w-3 h-3 shrink-0" />
+                        <span className="truncate">
+                          Vol. {matchingVolume.number}
+                          {matchingVolume.title ? ` · ${matchingVolume.title}` : ''}
+                        </span>
+                      </button>
                     )}
                     {(() => {
                       const atomId = getComicIssueAtomicId(meta);
@@ -2558,6 +2577,243 @@ export function ReadDetailView({ readId }: { readId: string }) {
                   className="w-full py-2.5 rounded-full bg-read text-[#1E1608] text-sm font-semibold disabled:opacity-40"
                 >
                   Save {item.unit === 'issues' ? 'issue' : 'chapter'} note
+                </button>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Official Manga Volume Detail Sheet */}
+      {activeVolumeDrawer && (() => {
+        const vol = activeVolumeDrawer;
+        const startCh = Math.max(1, vol.startChapter);
+        const endCh = Math.min(stats.total, Math.max(startCh, vol.endChapter));
+        const volNums: number[] = [];
+        for (let u = startCh; u <= endCh; u += 1) volNums.push(u);
+        const totalInVol = volNums.length;
+        const doneInVol = volNums.reduce(
+          (acc, u) => (completedSet.has(u) ? acc + 1 : acc),
+          0
+        );
+        const volDone = totalInVol > 0 && doneInVol >= totalInVol;
+        const volRatio = Math.min(1, doneInVol / Math.max(1, totalInVol));
+        const volThumb = vol.coverUrl || activeCover;
+        const volTitle = vol.title || `${item.title} · Vol. ${vol.number}`;
+        const volContextLabel = `Vol. ${vol.number}`;
+        const savedVolNotes = state.journalEntries.filter(
+          (entry) => entry.mediaId === item.id && entry.contextLabel === volContextLabel
+        );
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/75 backdrop-blur-sm p-0 md:p-4"
+            onClick={() => setActiveVolumeDrawer(null)}
+          >
+            <div
+              className="w-full md:max-w-md max-h-[88dvh] overflow-y-auto bg-surface-raised border border-white/10 rounded-t-[26px] md:rounded-[24px] p-5 shadow-2xl space-y-4 animate-sheet-up"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3.5 min-w-0">
+                  {volThumb && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLightboxOverride({
+                          src: volThumb,
+                          title: `${item.title} · Volume ${vol.number}${
+                            vol.title ? ` — ${vol.title}` : ''
+                          }`,
+                          subtitle: [`Ch. ${startCh}–${endCh}`, vol.releaseDate]
+                            .filter(Boolean)
+                            .join(' · '),
+                        });
+                        setLightboxOpen(true);
+                      }}
+                      aria-label={`View Volume ${vol.number} cover fullscreen`}
+                      className="w-24 sm:w-28 aspect-[2/3] rounded-xl overflow-hidden bg-surface border border-white/10 shrink-0 cursor-zoom-in"
+                    >
+                      <MediaImage
+                        src={volThumb}
+                        fallbackSrc={activeCover}
+                        alt={`${item.title} Volume ${vol.number}`}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  )}
+
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-read tabular-nums">
+                        Volume {vol.number}
+                      </p>
+                      {vol.coverRegion === 'us' ? (
+                        <span className="px-1.5 py-[1px] rounded-full bg-read/15 text-[10px] font-semibold text-read">
+                          US Edition
+                        </span>
+                      ) : vol.coverRegion === 'jp' ? (
+                        <span className="px-1.5 py-[1px] rounded-full bg-white/[0.06] text-[10px] font-medium text-ink-dim">
+                          JP Cover
+                        </span>
+                      ) : null}
+                    </div>
+                    <h3 className="font-display font-bold text-lg text-ink leading-snug mt-0.5">
+                      {volTitle}
+                    </h3>
+                    <p className="text-xs text-ink-dim mt-1 truncate">
+                      {[item.title, item.creator].filter(Boolean).join(' · ')}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveVolumeDrawer(null)}
+                  aria-label="Close volume details"
+                  className="h-8 w-8 rounded-full bg-white/8 flex items-center justify-center text-ink-dim shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded-2xl bg-surface border border-white/[0.06] p-3.5 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ink-faint font-semibold">Chapters</span>
+                  <span className="text-ink tabular-nums font-medium">
+                    Ch. {startCh}–{endCh} ({totalInVol} {totalInVol === 1 ? 'chapter' : 'chapters'})
+                  </span>
+                </div>
+                {vol.releaseDate && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-ink-faint font-semibold">Release date</span>
+                    <span className="text-ink tabular-nums">{vol.releaseDate}</span>
+                  </div>
+                )}
+                {vol.isbn && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-ink-faint font-semibold">ISBN</span>
+                    <span className="text-ink-dim font-mono tabular-nums">{vol.isbn}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-2xl bg-surface border border-white/8 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-sm font-medium text-ink">Volume progress</span>
+                    <p className="text-[11px] text-ink-dim tabular-nums">
+                      {doneInVol}/{totalInVol} chapters read
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setReadUnitsBatch(item.id, volNums, !volDone)}
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors ${
+                      volDone
+                        ? 'border-watched bg-watched/15 text-watched'
+                        : 'border-white/12 bg-background text-ink-dim hover:text-ink'
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
+                    <span>{volDone ? 'Read' : 'Mark volume read'}</span>
+                  </button>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full bg-watched transition-all duration-300"
+                    style={{ width: `${Math.round(volRatio * 100)}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-surface border border-white/[0.06] p-3 space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint px-1">
+                  Chapters in Volume {vol.number}
+                </p>
+                <div className="max-h-44 overflow-y-auto divide-y divide-white/[0.05]">
+                  {volNums.map((u) => {
+                    const chDone = completedSet.has(u);
+                    return (
+                      <div
+                        key={u}
+                        className="flex items-center justify-between gap-2 py-2 px-1"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveVolumeDrawer(null);
+                            setUnitNoteText('');
+                            setActiveUnitDrawer(u);
+                          }}
+                          className="flex-1 min-w-0 text-left text-xs font-medium text-ink hover:text-read transition-colors truncate"
+                        >
+                          Chapter {u}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleReadUnit(item.id, u)}
+                          aria-label={`Toggle Chapter ${u} read`}
+                          className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                            chDone ? 'text-watched' : 'text-ink-faint hover:text-watched'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {savedVolNotes.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint">
+                    Your {volContextLabel} notes
+                  </p>
+                  {savedVolNotes.slice(0, 3).map((note) => (
+                    <div
+                      key={note.id}
+                      className="rounded-xl bg-surface border border-white/[0.06] px-3 py-2 text-xs text-ink leading-relaxed"
+                    >
+                      {note.text}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!volNoteText.trim()) return;
+                  addJournalEntry({
+                    domain: 'read',
+                    mediaKind: 'manga',
+                    mediaId: item.id,
+                    mediaTitle: item.title,
+                    mediaPoster: volThumb,
+                    contextLabel: volContextLabel,
+                    text: volNoteText.trim(),
+                    rating: progress?.rating,
+                    mood: progress?.mood,
+                  });
+                  setVolNoteText('');
+                }}
+                className="space-y-2.5"
+              >
+                <textarea
+                  rows={2}
+                  value={volNoteText}
+                  onChange={(e) => setVolNoteText(e.target.value)}
+                  placeholder={`Write a private note about Volume ${vol.number}…`}
+                  className="w-full rounded-xl bg-surface border border-white/10 p-3 text-sm text-ink outline-none focus:border-read resize-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!volNoteText.trim()}
+                  className="w-full py-2.5 rounded-full bg-read text-[#1E1608] text-sm font-semibold disabled:opacity-40"
+                >
+                  Save volume note
                 </button>
               </form>
             </div>

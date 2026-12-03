@@ -1386,52 +1386,68 @@ export function GameDetailView({ gameId }: { gameId: string }) {
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-play tabular-nums">
-                    {chapterSingleCap} {n}
-                  </p>
-                  {editingChapterTitle ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        setGameChapterTitle(game.id, n, chapterTitleDraft);
-                        setEditingChapterTitle(false);
-                      }}
-                      className="flex items-center gap-2 mt-1.5"
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  {game.coverUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setLightboxOpen(true)}
+                      aria-label={`View ${game.title} cover fullscreen`}
+                      className="w-14 sm:w-16 aspect-[2/3] rounded-xl overflow-hidden bg-surface border border-white/10 shrink-0 cursor-zoom-in"
                     >
-                      <input
-                        autoFocus
-                        value={chapterTitleDraft}
-                        onChange={(e) => setChapterTitleDraft(e.target.value)}
-                        placeholder={official?.title || `${chapterSingleCap} ${n}`}
-                        className="flex-1 min-w-0 rounded-xl bg-surface border border-white/15 px-3 py-1.5 text-sm text-ink outline-none focus:border-play"
+                      <MediaImage
+                        src={game.coverUrl}
+                        alt={game.title}
+                        className="w-full h-full object-cover"
                       />
-                      <button
-                        type="submit"
-                        className="px-3 py-1.5 rounded-xl bg-play text-[#161224] text-xs font-semibold shrink-0"
-                      >
-                        Save
-                      </button>
-                    </form>
-                  ) : (
-                    <div className="flex items-center gap-2 mt-0.5">
-                      <h3 className="font-display font-bold text-lg text-ink leading-snug truncate">
-                        {displayTitle}
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setChapterTitleDraft(customTitle || official?.title || '');
-                          setEditingChapterTitle(true);
-                        }}
-                        aria-label="Rename chapter"
-                        className="h-6 w-6 rounded-full bg-white/8 flex items-center justify-center text-ink-dim hover:text-ink shrink-0"
-                      >
-                        <Pencil className="w-3 h-3" />
-                      </button>
-                    </div>
+                    </button>
                   )}
-                  <p className="text-xs text-ink-dim mt-0.5 truncate">{game.title}</p>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-play tabular-nums">
+                      {chapterSingleCap} {n}
+                    </p>
+                    {editingChapterTitle ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          setGameChapterTitle(game.id, n, chapterTitleDraft);
+                          setEditingChapterTitle(false);
+                        }}
+                        className="flex items-center gap-2 mt-1.5"
+                      >
+                        <input
+                          autoFocus
+                          value={chapterTitleDraft}
+                          onChange={(e) => setChapterTitleDraft(e.target.value)}
+                          placeholder={official?.title || `${chapterSingleCap} ${n}`}
+                          className="flex-1 min-w-0 rounded-xl bg-surface border border-white/15 px-3 py-1.5 text-sm text-ink outline-none focus:border-play"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 py-1.5 rounded-xl bg-play text-[#161224] text-xs font-semibold shrink-0"
+                        >
+                          Save
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex items-center gap-2 mt-0.5">
+                        <h3 className="font-display font-bold text-lg text-ink leading-snug truncate">
+                          {displayTitle}
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChapterTitleDraft(customTitle || official?.title || '');
+                            setEditingChapterTitle(true);
+                          }}
+                          aria-label="Rename chapter"
+                          className="h-6 w-6 rounded-full bg-white/8 flex items-center justify-center text-ink-dim hover:text-ink shrink-0"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                    <p className="text-xs text-ink-dim mt-0.5 truncate">{game.title}</p>
+                  </div>
                 </div>
 
                 <button
