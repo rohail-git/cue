@@ -8,6 +8,7 @@ import { MobileDomainBar, ScrollUpHistoryFeed } from '../components/ScrollUpHist
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
 import type { ReadFilter, ReadItem, UpcomingEntry } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
+import { filterReadHistory } from '../utils/historyFilter';
 import { getComicEditionLabel, resolveComicEditionCover } from '../utils/editions';
 import { classifyReadFormat } from '../utils/mediaImport';
 import {
@@ -96,8 +97,15 @@ export function ReadView({ calendarMode = false }: { calendarMode?: boolean }) {
   };
 
   const readHistory = useMemo(
-    () => (state.history || []).filter((h) => h.domain === 'read'),
-    [state.history]
+    () => filterReadHistory(state.history || [], state, filter, comicShelfFilter),
+    [
+      state.history,
+      state.readItems,
+      state.readProgress,
+      state.atomicReadUnits,
+      filter,
+      comicShelfFilter,
+    ]
   );
 
   const { readingList, wantToReadList, caughtUpList, finishedList } = useMemo(() => {
@@ -449,7 +457,7 @@ export function ReadView({ calendarMode = false }: { calendarMode?: boolean }) {
       <ScrollUpHistoryFeed
         historyItems={calendarMode ? [] : readHistory}
         onOpenHistoryItem={(entry) => pushRoute({ view: 'read-detail', readId: entry.mediaId })}
-        resetAnchorKey={calendarMode ? 'calendar' : 'feed'}
+        resetAnchorKey={calendarMode ? 'calendar' : `feed-${filter}-${comicShelfFilter}`}
         limit={5}
         stickyHeader={
           <MobileDomainBar

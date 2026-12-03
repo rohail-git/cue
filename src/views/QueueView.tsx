@@ -20,6 +20,7 @@ import {
   findMovieCollection,
 } from '../utils/containers';
 import { computeTasteProfile } from '../utils/cueMind';
+import { filterQueueHistory } from '../utils/historyFilter';
 import { getComicEditionLabel, resolveComicEditionCover } from '../utils/editions';
 import { formatGameMeta, getReadStats, getShowStats, isMovieReleased, pad2 } from '../utils/stats';
 
@@ -100,7 +101,10 @@ export function QueueView() {
     timersRef.current.push(tCommit, tClear);
   };
 
-  const allHistory = useMemo(() => state.history || [], [state.history]);
+  const allHistory = useMemo(
+    () => filterQueueHistory(state.history || [], domainFilter),
+    [state.history, domainFilter]
+  );
 
   const openHistoryEntry = (entry: HistoryEntry) => {
     if (entry.mediaKind === 'show') pushRoute({ view: 'show-detail', showId: entry.mediaId });
@@ -325,7 +329,7 @@ export function QueueView() {
     <ScrollUpHistoryFeed
       historyItems={allHistory}
       onOpenHistoryItem={openHistoryEntry}
-      resetAnchorKey="queue"
+      resetAnchorKey={`queue-${domainFilter}`}
       limit={5}
       stickyHeader={
         <MobileDomainBar

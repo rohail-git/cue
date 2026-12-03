@@ -20,6 +20,7 @@ import { MobileDomainBar, ScrollUpHistoryFeed } from '../components/ScrollUpHist
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
 import type { GameChapterUnit, GameItem, GameWatchStatus, PlayFilter } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
+import { filterPlayHistory } from '../utils/historyFilter';
 import { formatGameMeta, pad2 } from '../utils/stats';
 
 function formatGameUnitShort(chapter: number, unit: GameChapterUnit = 'chapters'): string {
@@ -114,8 +115,8 @@ export function PlayView({ calendarMode = false }: { calendarMode?: boolean }) {
   };
 
   const playHistory = useMemo(
-    () => (state.history || []).filter((h) => h.domain === 'play'),
-    [state.history]
+    () => filterPlayHistory(state.history || [], state, filter, playShelfFilter),
+    [state.history, state.games, state.gameProgress, filter, playShelfFilter]
   );
 
   const { playingList, backlogList, completedList, droppedList } = useMemo(() => {
@@ -373,7 +374,7 @@ export function PlayView({ calendarMode = false }: { calendarMode?: boolean }) {
       <ScrollUpHistoryFeed
         historyItems={calendarMode ? [] : playHistory}
         onOpenHistoryItem={(entry) => pushRoute({ view: 'game-detail', gameId: entry.mediaId })}
-        resetAnchorKey={calendarMode ? 'calendar' : 'feed'}
+        resetAnchorKey={calendarMode ? 'calendar' : `feed-${filter}-${playShelfFilter}`}
         limit={5}
         stickyHeader={
           <MobileDomainBar

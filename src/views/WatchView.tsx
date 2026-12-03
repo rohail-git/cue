@@ -9,6 +9,7 @@ import { MobileDomainBar, ScrollUpHistoryFeed } from '../components/ScrollUpHist
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
 import type { HistoryEntry, Movie, Show, UpcomingEntry, WatchFilter } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
+import { filterWatchHistory } from '../utils/historyFilter';
 import {
   formatEpisodeCode,
   formatUpcomingReleaseLabel,
@@ -116,8 +117,16 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
   };
 
   const watchHistory = useMemo(
-    () => (state.history || []).filter((h) => h.domain === 'watch'),
-    [state.history]
+    () => filterWatchHistory(state.history || [], state, filter, watchShelfFilter),
+    [
+      state.history,
+      state.shows,
+      state.showProgress,
+      state.movies,
+      state.movieProgress,
+      filter,
+      watchShelfFilter,
+    ]
   );
 
   const openHistoryEntry = (entry: HistoryEntry) => {
@@ -652,7 +661,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
       <ScrollUpHistoryFeed
         historyItems={calendarMode ? [] : watchHistory}
         onOpenHistoryItem={openHistoryEntry}
-        resetAnchorKey={calendarMode ? 'calendar' : 'feed'}
+        resetAnchorKey={calendarMode ? 'calendar' : `feed-${filter}-${watchShelfFilter}`}
         limit={5}
         stickyHeader={
           <MobileDomainBar
