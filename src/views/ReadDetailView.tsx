@@ -170,6 +170,8 @@ export function ReadDetailView({ readId }: { readId: string }) {
     setShowAllFlatUnits(false);
     setActiveUnitDrawer(null);
     setUnitNoteText('');
+    setHydratingManga(false);
+    setHydratingVolumes(false);
   }, [readId, state.settings.detailMode]);
 
   useEffect(() => {
@@ -365,75 +367,94 @@ export function ReadDetailView({ readId }: { readId: string }) {
     };
   }, [activeUnitDrawer, item, patchReadIssueMeta]);
 
-  useEffect(() => {
-    if (!item || item.format !== 'manga') return;
-    if (item.totalUnitsSource === 'manual') return;
-    const syncedMs = item.totalUnitsSyncedAt ? Date.parse(item.totalUnitsSyncedAt) : 0;
-    const isStale = !syncedMs || Date.now() - syncedMs > 12 * 3600 * 1000;
-    const needsSync = item.totalUnitsSource === 'estimated' || isStale;
-    if (!needsSync) return;
-    if (fetchedMangaRef.current.has(item.id)) return;
+  const mangaItemId = item?.format === 'manga' ? item.id : undefined;
+  const mangaTitle = item?.format === 'manga' ? item.title : undefined;
+  const mangaYear = item?.format === 'manga' ? item.year : undefined;
+  const mangaTotalUnits = item?.format === 'manga' ? item.totalUnits : undefined;
+  const mangaTotalUnitsSource = item?.format === 'manga' ? item.totalUnitsSource : undefined;
+  const mangaTotalUnitsSyncedAt = item?.format === 'manga' ? item.totalUnitsSyncedAt : undefined;
+  const mangaPubStatus = item?.format === 'manga' ? item.publicationStatus : undefined;
+  const mangaVolumesCount = item?.format === 'manga' ? item.mangaVolumes?.length || 0 : 0;
+  const mangaVolumesSyncedAt = item?.format === 'manga' ? item.mangaVolumesSyncedAt : undefined;
 
-    let cancelled = false;
-    fetchedMangaRef.current.add(item.id);
+  useEffect(() => {
+    if (!mangaItemId || !mangaTitle) return;
+    if (mangaTotalUnitsSource === 'manual') return;
+    const syncedMs = mangaTotalUnitsSyncedAt ? Date.parse(mangaTotalUnitsSyncedAt) : 0;
+    const isStale = !syncedMs || Date.now() - syncedMs > 12 * 3600 * 1000;
+    const needsSync = mangaTotalUnitsSource === 'estimated' || isStale;
+    if (!needsSync) return;
+    if (fetchedMangaRef.current.has(mangaItemId)) return;
+
+    fetchedMangaRef.current.add(mangaItemId);
     setHydratingManga(true);
-    fetchLiveMangaChapterCount(item.title, item.year)
+    fetchLiveMangaChapterCount(mangaTitle, mangaYear)
       .then((res) => {
-        if (cancelled || !res) return;
+        if (!res) return;
         if (res.totalChapters && res.totalChapters > 0) {
-          updateReadTotalUnits(item.id, res.totalChapters, {
+          updateReadTotalUnits(mangaItemId, res.totalChapters, {
             source: 'api',
             syncedAt: res.checkedAt || new Date().toISOString(),
             publicationStatus: res.status,
           });
-        } else if (res.status && res.status !== item.publicationStatus) {
-          updateReadMetadata(item.id, {
+        } else if (res.status && res.status !== mangaPubStatus) {
+          updateReadMetadata(mangaItemId, {
             publicationStatus: res.status,
             totalUnitsSyncedAt: res.checkedAt || new Date().toISOString(),
           });
         }
       })
       .finally(() => {
-        if (!cancelled) setHydratingManga(false);
+        setHydratingManga(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [item, updateReadTotalUnits, updateReadMetadata]);
+  }, [
+    mangaItemId,
+    mangaTitle,
+    mangaYear,
+    mangaTotalUnitsSource,
+    mangaTotalUnitsSyncedAt,
+    mangaPubStatus,
+    updateReadTotalUnits,
+    updateReadMetadata,
+  ]);
 
   useEffect(() => {
-    if (!item || item.format !== 'manga') return;
-    const volSyncedMs = item.mangaVolumesSyncedAt ? Date.parse(item.mangaVolumesSyncedAt) : 0;
+    if (!mangaItemId || !mangaTitle) return;
+    const volSyncedMs = mangaVolumesSyncedAt ? Date.parse(mangaVolumesSyncedAt) : 0;
     const isStaleVols = !volSyncedMs || Date.now() - volSyncedMs > 7 * 86400 * 1000;
-    const needsVolumes = !item.mangaVolumes || item.mangaVolumes.length === 0 || isStaleVols;
+    const needsVolumes = mangaVolumesCount === 0 || isStaleVols;
     if (!needsVolumes) return;
-    if (fetchedVolumesRef.current.has(item.id)) return;
+    if (fetchedVolumesRef.current.has(mangaItemId)) return;
 
-    let cancelled = false;
-    fetchedVolumesRef.current.add(item.id);
+    fetchedVolumesRef.current.add(mangaItemId);
     setHydratingVolumes(true);
-    fetchOfficialMangaVolumes(item.title, item.year, item.totalUnits)
+    fetchOfficialMangaVolumes(mangaTitle, mangaYear, mangaTotalUnits)
       .then((res) => {
-        if (cancelled || !res) return;
+        if (!res) return;
         if (res.found && res.volumes.length > 0) {
-          updateReadMetadata(item.id, {
+          updateReadMetadata(mangaItemId, {
             mangaVolumes: res.volumes,
             mangaVolumesSource: res.source,
             mangaVolumesSyncedAt: res.checkedAt,
           });
         } else {
-          updateReadMetadata(item.id, {
+          updateReadMetadata(mangaItemId, {
             mangaVolumesSyncedAt: res.checkedAt,
           });
         }
       })
       .finally(() => {
-        if (!cancelled) setHydratingVolumes(false);
+        setHydratingVolumes(false);
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [item, updateReadMetadata]);
+  }, [
+    mangaItemId,
+    mangaTitle,
+    mangaYear,
+    mangaTotalUnits,
+    mangaVolumesCount,
+    mangaVolumesSyncedAt,
+    updateReadMetadata,
+  ]);
 
   if (!item) {
     return (
