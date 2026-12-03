@@ -697,9 +697,9 @@ export function SearchView({
     : undefined;
 
   return (
-    <div className="min-h-dvh pb-28 md:pb-14 pt-2 md:pt-20 px-4 sm:px-6 lg:px-10 max-w-5xl mx-auto">
+    <div className="min-h-dvh pb-28 md:pb-14 pt-0 px-4 sm:px-6 lg:px-10 max-w-5xl mx-auto">
       {/* Sticky Search Bar + 4 Clean Domain Pills */}
-      <div className="sticky top-0 md:top-16 z-20 -mx-4 sm:-mx-6 lg:-mx-10 px-4 sm:px-6 lg:px-10 pt-2 pb-3 bg-background/95 backdrop-blur-md border-b border-white/[0.04] mb-4">
+      <div className="sticky top-0 z-20 -mx-4 sm:-mx-6 lg:-mx-10 px-4 sm:px-6 lg:px-10 pt-3 md:pt-[76px] pb-3 bg-background border-b border-white/[0.04] mb-4">
         <div className="relative flex items-center">
           <Search className="w-4 h-4 text-ink-dim absolute left-4 pointer-events-none" />
           <input
