@@ -36,6 +36,7 @@ import type {
   GeneralizedComicEditionId,
   HistoryEntry,
   JournalEntry,
+  MangaVolumeMeta,
   MediaDomain,
   Movie,
   MovieProgress,
@@ -454,6 +455,9 @@ interface CueContextValue {
       totalUnitsSource?: ReadItem['totalUnitsSource'];
       totalUnitsSyncedAt?: string;
       publicationStatus?: ReadItem['publicationStatus'];
+      mangaVolumes?: MangaVolumeMeta[];
+      mangaVolumesSource?: ReadItem['mangaVolumesSource'];
+      mangaVolumesSyncedAt?: string;
     }
   ) => void;
   updateReadFormat: (readId: string, format: ReadItem['format']) => void;
@@ -3085,6 +3089,9 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         totalUnitsSource?: ReadItem['totalUnitsSource'];
         totalUnitsSyncedAt?: string;
         publicationStatus?: ReadItem['publicationStatus'];
+        mangaVolumes?: MangaVolumeMeta[];
+        mangaVolumesSource?: ReadItem['mangaVolumesSource'];
+        mangaVolumesSyncedAt?: string;
       }
     ) => {
       commitState((prev) => {
@@ -3119,6 +3126,15 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
             (nextTotal !== item.totalUnits ? new Date().toISOString() : item.totalUnitsSyncedAt),
           ...(patch.publicationStatus !== undefined
             ? { publicationStatus: patch.publicationStatus }
+            : {}),
+          ...(patch.mangaVolumes !== undefined
+            ? { mangaVolumes: patch.mangaVolumes }
+            : {}),
+          ...(patch.mangaVolumesSource !== undefined
+            ? { mangaVolumesSource: patch.mangaVolumesSource }
+            : {}),
+          ...(patch.mangaVolumesSyncedAt !== undefined
+            ? { mangaVolumesSyncedAt: patch.mangaVolumesSyncedAt }
             : {}),
           baseTotalUnits:
             nextTotal !== item.totalUnits && !prog?.edition ? nextTotal : item.baseTotalUnits,

@@ -6,6 +6,8 @@ import { fetchLiveHealthPayload } from './api/health.ts'
 import { handleTmdbProxyRequest } from './api/tmdb.ts'
 import { handleIgdbProxyRequest } from './api/igdb.ts'
 import { GET as handleGameChaptersGet } from './api/game-chapters.ts'
+import { GET as handleMangaChaptersGet } from './api/manga-chapters.ts'
+import { GET as handleMangaVolumesGet } from './api/manga-volumes.ts'
 import {
   type ComicWikiSlug,
   fetchComicCollectionIssuesPayload,
@@ -361,6 +363,59 @@ function gameChaptersDevPlugin(): Plugin {
   };
 }
 
+function mangaApiDevPlugin(): Plugin {
+  return {
+    name: 'cue-manga-api-dev',
+    configureServer(server) {
+      server.middlewares.use('/api/manga-chapters', async (req, res, next) => {
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+        if (req.method !== 'GET') {
+          next();
+          return;
+        }
+        try {
+          const url = new URL(req.url || '/', 'http://localhost');
+          const out = await handleMangaChaptersGet(new Request(url.toString()));
+          res.setHeader('Content-Type', 'application/json');
+          res.statusCode = out.status;
+          res.end(await out.text());
+        } catch {
+          res.setHeader('Content-Type', 'application/json');
+          res.statusCode = 200;
+          res.end(JSON.stringify({ ok: false, found: false }));
+        }
+      });
+
+      server.middlewares.use('/api/manga-volumes', async (req, res, next) => {
+        if (req.method === 'OPTIONS') {
+          res.statusCode = 204;
+          res.end();
+          return;
+        }
+        if (req.method !== 'GET') {
+          next();
+          return;
+        }
+        try {
+          const url = new URL(req.url || '/', 'http://localhost');
+          const out = await handleMangaVolumesGet(new Request(url.toString()));
+          res.setHeader('Content-Type', 'application/json');
+          res.statusCode = out.status;
+          res.end(await out.text());
+        } catch {
+          res.setHeader('Content-Type', 'application/json');
+          res.statusCode = 200;
+          res.end(JSON.stringify({ ok: false, found: false, volumes: [] }));
+        }
+      });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
@@ -371,6 +426,7 @@ export default defineConfig(({ mode }) => {
       trendingGamesDevPlugin(),
       comicSeriesDevPlugin(),
       gameChaptersDevPlugin(),
+      mangaApiDevPlugin(),
       tmdbDevPlugin(env),
       igdbDevPlugin(env),
       healthDevPlugin(env),

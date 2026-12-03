@@ -151,6 +151,17 @@ export interface Movie {
   cast: CastMember[];
 }
 
+export interface MangaVolumeMeta {
+  number: number;
+  title?: string;
+  startChapter: number;
+  endChapter: number;
+  coverUrl?: string;
+  coverRegion?: 'us' | 'jp';
+  releaseDate?: string;
+  isbn?: string;
+}
+
 export interface ReadItem {
   id: string;
   format: ReadFormat;
@@ -162,6 +173,9 @@ export interface ReadItem {
   totalUnitsSource?: 'api' | 'estimated' | 'manual';
   totalUnitsSyncedAt?: string;
   publicationStatus?: 'ongoing' | 'completed' | 'hiatus';
+  mangaVolumes?: MangaVolumeMeta[];
+  mangaVolumesSource?: 'wikipedia' | 'mangadex' | 'apple';
+  mangaVolumesSyncedAt?: string;
   genres: string[];
   rating: number;
   coverUrl: string;
@@ -410,6 +424,7 @@ export interface AppSettings {
   sortBy: SortMode;
   showPosterProgress: boolean;
   groupChapters?: ChapterGroupMode;
+  mangaChapterView?: ChapterGroupMode;
   chaptersPerVolume?: number;
   detailMode?: DetailCardMode;
   cueMindIntroDismissed?: boolean;

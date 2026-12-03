@@ -41,11 +41,12 @@ import {
   fetchComicIssueDetails,
   fetchComicSeriesIssues,
   fetchLiveMangaChapterCount,
+  fetchOfficialMangaVolumes,
   fetchSingleComicIssueDetail,
   formatDisplayTitle,
 } from '../services/mediaApi';
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
-import type { DetailCardMode } from '../types';
+import type { ChapterGroupMode, DetailCardMode } from '../types';
 import {
   extractReadItemIsbn,
   getComicCollectionSummary,
@@ -146,21 +147,25 @@ export function ReadDetailView({ readId }: { readId: string }) {
   useModalBackHandler(listPickerOpen, () => setListPickerOpen(false));
   const [hydratingIssues, setHydratingIssues] = useState(false);
   const [hydratingManga, setHydratingManga] = useState(false);
+  const [hydratingVolumes, setHydratingVolumes] = useState(false);
   const [fixModalOpen, setFixModalOpen] = useState(false);
   const [detailMode, setDetailMode] = useState<DetailCardMode>(
     () => sessionDetailModeByReadId.get(readId) || state.settings.detailMode || 'simple'
   );
   const [expandedBuckets, setExpandedBuckets] = useState<Record<number, boolean>>({ 0: true });
+  const [expandedVolumes, setExpandedVolumes] = useState<Record<number, boolean>>({});
   const [showAllContainers, setShowAllContainers] = useState(false);
   const [showAllFlatUnits, setShowAllFlatUnits] = useState(false);
   const fetchedCoversRef = useRef<Set<string>>(new Set());
   const fetchedIssueKeyRef = useRef<Set<string>>(new Set());
   const fetchedSingleIssueRef = useRef<Set<string>>(new Set());
   const fetchedMangaRef = useRef<Set<string>>(new Set());
+  const fetchedVolumesRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setDetailMode(sessionDetailModeByReadId.get(readId) || state.settings.detailMode || 'simple');
     setExpandedBuckets({ 0: true });
+    setExpandedVolumes({});
     setShowAllContainers(false);
     setShowAllFlatUnits(false);
     setActiveUnitDrawer(null);
@@ -396,6 +401,40 @@ export function ReadDetailView({ readId }: { readId: string }) {
     };
   }, [item, updateReadTotalUnits, updateReadMetadata]);
 
+  useEffect(() => {
+    if (!item || item.format !== 'manga') return;
+    const volSyncedMs = item.mangaVolumesSyncedAt ? Date.parse(item.mangaVolumesSyncedAt) : 0;
+    const isStaleVols = !volSyncedMs || Date.now() - volSyncedMs > 7 * 86400 * 1000;
+    const needsVolumes = !item.mangaVolumes || item.mangaVolumes.length === 0 || isStaleVols;
+    if (!needsVolumes) return;
+    if (fetchedVolumesRef.current.has(item.id)) return;
+
+    let cancelled = false;
+    fetchedVolumesRef.current.add(item.id);
+    setHydratingVolumes(true);
+    fetchOfficialMangaVolumes(item.title, item.year, item.totalUnits)
+      .then((res) => {
+        if (cancelled || !res) return;
+        if (res.found && res.volumes.length > 0) {
+          updateReadMetadata(item.id, {
+            mangaVolumes: res.volumes,
+            mangaVolumesSource: res.source,
+            mangaVolumesSyncedAt: res.checkedAt,
+          });
+        } else {
+          updateReadMetadata(item.id, {
+            mangaVolumesSyncedAt: res.checkedAt,
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setHydratingVolumes(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [item, updateReadMetadata]);
+
   if (!item) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center p-6 text-center">
@@ -588,7 +627,16 @@ export function ReadDetailView({ readId }: { readId: string }) {
   }
 
   const isManga = item.format === 'manga';
-  const viewMode = isManga && state.settings.groupChapters === 'volumes' ? 'volumes' : (state.settings.groupChapters === 'all' ? 'all' : 'grouped');
+  const officialVolumes = useMemo(
+    () => (isManga && Array.isArray(item.mangaVolumes) ? item.mangaVolumes : []),
+    [isManga, item.mangaVolumes]
+  );
+  const viewMode: ChapterGroupMode = isManga
+    ? state.settings.mangaChapterView ??
+      (officialVolumes.length > 0 ? 'volumes' : 'grouped')
+    : state.settings.groupChapters === 'all'
+      ? 'all'
+      : 'grouped';
   const chaptersPerVolume = state.settings.chaptersPerVolume || 10;
 
   if (distinctSeriesTitles.size >= 2 && item.issueDetails && viewMode !== 'volumes') {
@@ -1008,31 +1056,33 @@ export function ReadDetailView({ readId }: { readId: string }) {
 
               {/* Simple Accordion Issue / Chapter Checklist */}
               <section className="pt-2 pb-4">
-                {(hydratingIssues || hydratingManga) && (
+                {(hydratingIssues || hydratingManga || hydratingVolumes) && (
                   <div className="py-2 text-xs text-ink-dim flex items-center gap-2">
                     <Clock className="w-3.5 h-3.5 text-read shrink-0" />
                     <span>
-                      {hydratingManga
-                        ? 'Syncing latest chapter count…'
-                        : 'Resolving individual issues, covers & atomic links…'}
+                      {hydratingVolumes && !hydratingManga
+                        ? 'Syncing official manga volumes & US covers…'
+                        : hydratingManga
+                          ? 'Syncing latest chapters, volumes & US covers…'
+                          : 'Resolving individual issues, covers & atomic links…'}
                     </span>
                   </div>
                 )}
 
-                {stats.total > 25 && distinctSeriesTitles.size < 2 && (
+                {((isManga && (stats.total > 1 || officialVolumes.length > 0)) || stats.total > 25) &&
+                  distinctSeriesTitles.size < 2 && (
                   <div className="flex items-center justify-between gap-2 pb-2.5">
                     <span className="text-xs font-semibold text-ink-dim tabular-nums">
-                      {item.unit === 'issues' ? 'Issues' : 'Chapters'} ({stats.total})
+                      {isManga && viewMode === 'volumes' && officialVolumes.length > 0
+                        ? `Volumes (${officialVolumes.filter((v) => v.startChapter <= stats.total).length})`
+                        : `${item.unit === 'issues' ? 'Issues' : 'Chapters'} (${stats.total})`}
                     </span>
                     <div className="inline-flex items-center rounded-full bg-surface border border-white/10 p-0.5">
                       {(() => {
-                        const isManga = item.format === 'manga';
-                        const chaptersPerVolume = state.settings.chaptersPerVolume || 10;
-                        const viewMode = isManga && state.settings.groupChapters === 'volumes' ? 'volumes' : (state.settings.groupChapters === 'all' ? 'all' : 'grouped');
                         const options = isManga
                           ? [
+                              { mode: 'volumes' as const, label: 'Volumes' },
                               { mode: 'grouped' as const, label: 'Grouped' },
-                              { mode: 'volumes' as const, label: `Volumes (${chaptersPerVolume} ch)` },
                               { mode: 'all' as const, label: 'All' },
                             ]
                           : [
@@ -1045,7 +1095,11 @@ export function ReadDetailView({ readId }: { readId: string }) {
                             <button
                               key={opt.mode}
                               type="button"
-                              onClick={() => updateSettings({ groupChapters: opt.mode })}
+                              onClick={() =>
+                                isManga
+                                  ? updateSettings({ mangaChapterView: opt.mode })
+                                  : updateSettings({ groupChapters: opt.mode })
+                              }
                               className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition-colors ${
                                 active ? 'bg-brand text-brand-ink' : 'text-ink-dim hover:text-ink'
                               }`}
@@ -1218,51 +1272,202 @@ export function ReadDetailView({ readId }: { readId: string }) {
                     );
                   };
 
-                  const isManga = item.format === 'manga';
-                  const viewMode = isManga && state.settings.groupChapters === 'volumes' ? 'volumes' : (state.settings.groupChapters === 'all' ? 'all' : 'grouped');
-                  const chaptersPerVolume = state.settings.chaptersPerVolume || 10;
+                  if (isManga && viewMode === 'volumes' && distinctSeriesTitles.size < 2) {
+                    if (officialVolumes.length > 0) {
+                      const volDisplayBuckets: Array<{
+                        key: number;
+                        number: number;
+                        label: string;
+                        subtitle?: string;
+                        coverUrl?: string;
+                        coverRegion?: 'us' | 'jp';
+                        releaseDate?: string;
+                        startCh: number;
+                        endCh: number;
+                        nums: number[];
+                        isUncollected?: boolean;
+                      }> = [];
 
-                  const useFlatList =
-                    (state.settings.groupChapters === 'all' || viewMode === 'volumes') && distinctSeriesTitles.size < 2;
-
-                  if (useFlatList) {
-                    if (viewMode === 'volumes' && isManga) {
-                      const flatCap = !showAllFlatUnits && stats.total > 200 ? 200 : stats.total;
-                      const volumeBuckets: Array<{ vol: number; startCh: number; endCh: number; nums: number[] }> = [];
-                      for (let v = 1; ; v += 1) {
-                        const startCh = (v - 1) * chaptersPerVolume + 1;
-                        const endCh = Math.min(flatCap, v * chaptersPerVolume);
-                        if (startCh > flatCap) break;
+                      let lastCoveredCh = 0;
+                      for (const vol of officialVolumes) {
+                        if (vol.startChapter > stats.total) continue;
+                        const startCh = Math.max(1, vol.startChapter);
+                        const endCh = Math.min(stats.total, Math.max(startCh, vol.endChapter));
                         const nums: number[] = [];
                         for (let u = startCh; u <= endCh; u += 1) nums.push(u);
-                        volumeBuckets.push({ vol: v, startCh, endCh, nums });
+                        if (endCh > lastCoveredCh) lastCoveredCh = endCh;
+                        volDisplayBuckets.push({
+                          key: vol.number,
+                          number: vol.number,
+                          label: `Volume ${vol.number}`,
+                          subtitle: vol.title,
+                          coverUrl: vol.coverUrl,
+                          coverRegion: vol.coverRegion,
+                          releaseDate: vol.releaseDate,
+                          startCh,
+                          endCh,
+                          nums,
+                        });
                       }
+
+                      if (stats.total > lastCoveredCh) {
+                        const startCh = lastCoveredCh + 1;
+                        const nums: number[] = [];
+                        for (let u = startCh; u <= stats.total; u += 1) nums.push(u);
+                        volDisplayBuckets.push({
+                          key: 9999,
+                          number: (volDisplayBuckets[volDisplayBuckets.length - 1]?.number || 0) + 1,
+                          label: 'Latest chapters',
+                          subtitle: 'Uncollected simulpub',
+                          startCh,
+                          endCh: stats.total,
+                          nums,
+                          isUncollected: true,
+                        });
+                      }
+
+                      const firstIncompleteVol = volDisplayBuckets.find((b) =>
+                        b.nums.some((u) => !completedSet.has(u))
+                      );
+                      const defaultVolKey =
+                        firstIncompleteVol?.key ?? volDisplayBuckets[0]?.key ?? 1;
+
                       return (
-                        <div>
-                          <div className="divide-y divide-white/[0.06]">
-                            {volumeBuckets.map(({ vol, startCh, endCh, nums }) => (
-                              <div key={vol} className="py-2">
-                                <div className="px-2 py-1.5 bg-white/[0.02] rounded-t-xl font-semibold text-xs text-ink-dim uppercase tracking-wider">
-                                  Volume {vol} · Ch. {startCh}–{endCh}
+                        <div className="divide-y divide-white/[0.06]">
+                          {volDisplayBuckets.map((vol) => {
+                            const totalInVol = vol.nums.length;
+                            const doneInVol = vol.nums.reduce(
+                              (acc, u) => (completedSet.has(u) ? acc + 1 : acc),
+                              0
+                            );
+                            const volDone = totalInVol > 0 && doneInVol >= totalInVol;
+                            const volRatio = Math.min(1, doneInVol / Math.max(1, totalInVol));
+                            const isOpen =
+                              expandedVolumes[vol.key] !== undefined
+                                ? expandedVolumes[vol.key]
+                                : vol.key === defaultVolKey;
+                            const volThumb = vol.coverUrl || activeCover;
+
+                            return (
+                              <div key={vol.key} className="py-2.5">
+                                <div className="flex items-center gap-3">
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setLightboxOverride({
+                                        src: volThumb,
+                                        title: `${item.title} · ${vol.label}${
+                                          vol.subtitle ? ` — ${vol.subtitle}` : ''
+                                        }`,
+                                        subtitle: [
+                                          `Ch. ${vol.startCh}–${vol.endCh}`,
+                                          vol.releaseDate,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · '),
+                                      });
+                                      setLightboxOpen(true);
+                                    }}
+                                    aria-label={`View ${vol.label} cover fullscreen`}
+                                    className="w-[46px] h-[68px] rounded-lg overflow-hidden bg-surface border border-white/10 shrink-0 cursor-zoom-in"
+                                  >
+                                    <MediaImage
+                                      src={volThumb}
+                                      fallbackSrc={activeCover}
+                                      alt={`${item.title} ${vol.label}`}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedVolumes((prev) => ({
+                                        ...prev,
+                                        [vol.key]: !isOpen,
+                                      }))
+                                    }
+                                    aria-expanded={isOpen}
+                                    className="flex-1 min-w-0 text-left py-0.5"
+                                  >
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span className="font-display font-bold text-[15px] text-ink truncate">
+                                        {vol.label}
+                                        {vol.subtitle && !vol.isUncollected ? ` · ${vol.subtitle}` : ''}
+                                      </span>
+                                      {isOpen ? (
+                                        <ChevronUp className="w-4 h-4 text-ink-dim shrink-0" />
+                                      ) : (
+                                        <ChevronDown className="w-4 h-4 text-ink-dim shrink-0" />
+                                      )}
+                                    </div>
+                                    <p className="text-[12px] text-ink-dim tabular-nums mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                      <span>
+                                        Ch. {vol.startCh}–{vol.endCh}
+                                      </span>
+                                      {vol.releaseDate && (
+                                        <span className="text-ink-faint">· {vol.releaseDate}</span>
+                                      )}
+                                      {vol.isUncollected && (
+                                        <span className="px-1.5 py-[1px] rounded-full bg-white/[0.06] text-[10px] font-medium text-ink-dim">
+                                          Uncollected
+                                        </span>
+                                      )}
+                                      {vol.coverRegion === 'jp' && (
+                                        <span className="px-1.5 py-[1px] rounded-full bg-white/[0.06] text-[10px] font-medium text-ink-faint">
+                                          JP cover
+                                        </span>
+                                      )}
+                                    </p>
+                                    <div className="w-full h-[3px] rounded-full bg-white/10 overflow-hidden mt-2">
+                                      <div
+                                        className="h-full bg-watched transition-all duration-300"
+                                        style={{ width: `${Math.round(volRatio * 100)}%` }}
+                                      />
+                                    </div>
+                                  </button>
+
+                                  <div className="flex items-center gap-2.5 shrink-0">
+                                    <span
+                                      className={`text-xs font-semibold tabular-nums ${
+                                        volDone ? 'text-watched' : 'text-ink-dim'
+                                      }`}
+                                    >
+                                      {doneInVol}/{totalInVol}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => setReadUnitsBatch(item.id, vol.nums, !volDone)}
+                                      aria-label={`Mark ${vol.label} ${volDone ? 'unread' : 'read'}`}
+                                      className={`h-8 w-8 rounded-full flex items-center justify-center transition-colors ${
+                                        volDone
+                                          ? 'text-watched'
+                                          : 'text-ink-faint hover:text-watched'
+                                      }`}
+                                    >
+                                      <Check className="w-[17px] h-[17px]" strokeWidth={2.5} />
+                                    </button>
+                                  </div>
                                 </div>
-                                <div className="divide-y divide-white/[0.04]">
-                                  {nums.map((u) => renderSimpleUnitRow(u))}
-                                </div>
+
+                                {isOpen && (
+                                  <div className="pl-2 pt-1.5 mt-1.5 border-t border-white/[0.05] divide-y divide-white/[0.05]">
+                                    {vol.nums.map((u) => renderSimpleUnitRow(u))}
+                                  </div>
+                                )}
                               </div>
-                            ))}
-                          </div>
-                          {stats.total > flatCap && (
-                            <button
-                              type="button"
-                              onClick={() => setShowAllFlatUnits(true)}
-                              className="mt-3 w-full py-2.5 rounded-xl bg-surface border border-white/10 text-xs font-semibold text-ink hover:border-brand transition-colors"
-                            >
-                              Show all {stats.total.toLocaleString()} {stats.unitLabel}
-                            </button>
-                          )}
+                            );
+                          })}
                         </div>
                       );
                     }
+                  }
+
+                  const useFlatList =
+                    viewMode === 'all' && distinctSeriesTitles.size < 2;
+
+                  if (useFlatList) {
                     const flatCap = !showAllFlatUnits && stats.total > 200 ? 200 : stats.total;
                     const flatNums: number[] = [];
                     for (let u = 1; u <= flatCap; u += 1) flatNums.push(u);
@@ -1285,8 +1490,14 @@ export function ReadDetailView({ readId }: { readId: string }) {
                   }
 
                   return (
-                    <div className="divide-y divide-white/[0.06]">
-                      {simpleBuckets.map((bucket) => {
+                    <>
+                      {isManga && viewMode === 'volumes' && officialVolumes.length === 0 && !hydratingVolumes && (
+                        <p className="text-[11px] text-ink-faint pb-2">
+                          Estimated {chaptersPerVolume}-chapter volumes (no official volume list found)
+                        </p>
+                      )}
+                      <div className="divide-y divide-white/[0.06]">
+                        {simpleBuckets.map((bucket) => {
                         const unitNums = bucket.unitNums;
                         const totalInBucket = unitNums.length;
                         const doneInBucket = unitNums.reduce(
@@ -1371,7 +1582,8 @@ export function ReadDetailView({ readId }: { readId: string }) {
                           </div>
                         );
                       })}
-                    </div>
+                      </div>
+                    </>
                   );
                 })()}
               </section>
@@ -2407,17 +2619,35 @@ export function ReadDetailView({ readId }: { readId: string }) {
         onRefreshLive={
           item.format === 'manga'
             ? async (): Promise<FixMediaRefreshResult | null> => {
-                const res = await fetchLiveMangaChapterCount(item.title, item.year);
-                if (!res || !res.totalChapters) return null;
-                updateReadTotalUnits(item.id, res.totalChapters, {
+                const [chRes, volRes] = await Promise.all([
+                  fetchLiveMangaChapterCount(item.title, item.year),
+                  fetchOfficialMangaVolumes(item.title, item.year, item.totalUnits),
+                ]);
+                if (volRes && volRes.found && volRes.volumes.length > 0) {
+                  updateReadMetadata(item.id, {
+                    mangaVolumes: volRes.volumes,
+                    mangaVolumesSource: volRes.source,
+                    mangaVolumesSyncedAt: volRes.checkedAt,
+                  });
+                }
+                if (!chRes || !chRes.totalChapters) {
+                  if (volRes && volRes.found && volRes.volumes.length > 0) {
+                    return {
+                      total: item.totalUnits,
+                      sourceLabel: `${volRes.volumes.length} official volumes`,
+                    };
+                  }
+                  return null;
+                }
+                updateReadTotalUnits(item.id, chRes.totalChapters, {
                   source: 'api',
-                  syncedAt: res.checkedAt || new Date().toISOString(),
-                  publicationStatus: res.status,
+                  syncedAt: chRes.checkedAt || new Date().toISOString(),
+                  publicationStatus: chRes.status,
                 });
                 return {
-                  total: res.totalChapters,
-                  status: res.status,
-                  sourceLabel: res.source === 'mangaupdates' ? 'MangaUpdates' : 'MangaDex',
+                  total: chRes.totalChapters,
+                  status: chRes.status,
+                  sourceLabel: chRes.source === 'mangaupdates' ? 'MangaUpdates' : 'MangaDex',
                 };
               }
             : item.format === 'comic'

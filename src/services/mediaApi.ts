@@ -9,6 +9,7 @@ import type {
   GameItem,
   GamePlatform,
   GeneralizedComicEditionId,
+  MangaVolumeMeta,
   Movie,
   ReadItem,
   Season,
@@ -6375,6 +6376,63 @@ export async function fetchLiveMangaChapterCount(
       matchedTitle: data.matchedTitle,
       checkedAt: data.checkedAt,
     };
+  } catch {
+    return null;
+  }
+}
+
+const mangaVolumesCache = new Map<
+  string,
+  {
+    ts: number;
+    data: {
+      found: boolean;
+      source?: 'wikipedia' | 'mangadex' | 'apple';
+      volumes: MangaVolumeMeta[];
+      checkedAt: string;
+    };
+  }
+>();
+
+export async function fetchOfficialMangaVolumes(
+  title: string,
+  year?: number,
+  totalChapters?: number
+): Promise<{
+  found: boolean;
+  source?: 'wikipedia' | 'mangadex' | 'apple';
+  volumes: MangaVolumeMeta[];
+  checkedAt: string;
+} | null> {
+  const clean = title.trim();
+  if (!clean) return null;
+  const cacheKey = `${clean.toLowerCase()}::${year || 0}::${totalChapters || 0}`;
+  const cached = mangaVolumesCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 30 * 60 * 1000) {
+    return cached.data;
+  }
+  try {
+    const qs = new URLSearchParams({ title: clean });
+    if (year && year > 1900) qs.set('year', String(year));
+    if (totalChapters && totalChapters > 0) qs.set('total', String(totalChapters));
+    const res = await fetch(`/api/manga-volumes?${qs.toString()}`, {
+      signal: AbortSignal.timeout(12000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      found?: boolean;
+      source?: 'wikipedia' | 'mangadex' | 'apple';
+      volumes?: MangaVolumeMeta[];
+      checkedAt?: string;
+    };
+    const result = {
+      found: Boolean(json.found && json.volumes && json.volumes.length > 0),
+      source: json.source,
+      volumes: Array.isArray(json.volumes) ? json.volumes : [],
+      checkedAt: json.checkedAt || new Date().toISOString(),
+    };
+    mangaVolumesCache.set(cacheKey, { ts: Date.now(), data: result });
+    return result;
   } catch {
     return null;
   }

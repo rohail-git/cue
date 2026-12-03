@@ -347,15 +347,36 @@ export function SettingsModal() {
             <button
               type="button"
               onClick={() => {
+                const current = state.settings.mangaChapterView;
+                const next =
+                  current === undefined
+                    ? 'volumes'
+                    : current === 'volumes'
+                      ? 'grouped'
+                      : current === 'grouped'
+                        ? 'all'
+                        : undefined;
+                updateSettings({ mangaChapterView: next });
+              }}
+              className="w-full flex items-center justify-between px-3.5 py-3 rounded-xl bg-background border border-white/8 text-sm"
+            >
+              <span>Default manga view</span>
+              <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/8 text-brand capitalize">
+                {state.settings.mangaChapterView || 'Auto (Volumes)'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 const current = state.settings.groupChapters || 'grouped';
-                const next = current === 'grouped' ? 'volumes' : current === 'volumes' ? 'all' : 'grouped';
+                const next = current === 'grouped' ? 'all' : 'grouped';
                 updateSettings({ groupChapters: next });
               }}
               className="w-full flex items-center justify-between px-3.5 py-3 rounded-xl bg-background border border-white/8 text-sm"
             >
               <span>Group long chapter lists</span>
               <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-white/8 text-brand capitalize">
-                {state.settings.groupChapters || 'grouped'}
+                {state.settings.groupChapters === 'all' ? 'All' : 'Grouped'}
               </span>
             </button>
             <button
