@@ -68,6 +68,10 @@ import {
   routesEqual,
 } from '../utils/navigationStack';
 import {
+  inferShowMediaType,
+  syncAnimeGenre,
+} from '../utils/animeClassification';
+import {
   getComicEditionLabel,
   getKnownComicEditionSpec,
   mergeComicEditionCatalog,
@@ -167,16 +171,14 @@ function normalizeLoadedCueState(raw: CueStoreState): CueStoreState {
   if (raw.settings && !raw.settings.detailMode) {
     raw.settings.detailMode = 'simple';
   }
-  if (raw.settings?.watchFilter === 'anime') {
-    raw.settings.watchFilter = 'tv';
-  }
   if (raw.shows) {
     for (const show of Object.values(raw.shows)) {
-      if (show && show.mediaType === 'anime') {
-        show.mediaType = 'tv';
-        const hasAnimeGenre = (show.genres || []).some((g) => g.toLowerCase() === 'anime');
-        if (!hasAnimeGenre) {
-          show.genres = ['Anime', ...(show.genres || [])];
+      if (!show) continue;
+      if (!show.mediaTypeManual) {
+        const inferred = inferShowMediaType(show);
+        if (inferred === 'anime' && show.mediaType !== 'anime') {
+          show.mediaType = 'anime';
+          show.genres = syncAnimeGenre(show.genres || [], true);
         }
       }
     }
@@ -356,7 +358,10 @@ interface CueContextValue {
       title?: string;
       year?: number;
       posterUrl?: string;
+      overview?: string;
       totalEpisodes?: number;
+      mediaType?: 'tv' | 'anime';
+      mediaTypeManual?: boolean;
     }
   ) => void;
 
@@ -444,6 +449,7 @@ interface CueContextValue {
       creator?: string;
       year?: number;
       coverUrl?: string;
+      overview?: string;
       totalUnits?: number;
       totalUnitsSource?: ReadItem['totalUnitsSource'];
       totalUnitsSyncedAt?: string;
@@ -2031,7 +2037,10 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         title?: string;
         year?: number;
         posterUrl?: string;
+        overview?: string;
         totalEpisodes?: number;
+        mediaType?: 'tv' | 'anime';
+        mediaTypeManual?: boolean;
       }
     ) => {
       commitState((prev) => {
@@ -2105,6 +2114,11 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           patch.posterUrl !== undefined && !show.backdropUrl
             ? nextPoster
             : show.backdropUrl;
+        const nextMediaType = patch.mediaType ?? show.mediaType;
+        const nextGenres =
+          patch.mediaType !== undefined
+            ? syncAnimeGenre(show.genres || [], patch.mediaType === 'anime')
+            : show.genres;
 
         return {
           ...prev,
@@ -2115,6 +2129,14 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
               ...(patch.title?.trim() ? { title: patch.title.trim() } : {}),
               ...(typeof patch.year === 'number' && Number.isFinite(patch.year)
                 ? { year: Math.round(patch.year) }
+                : {}),
+              ...(patch.overview !== undefined ? { overview: patch.overview.trim() } : {}),
+              ...(patch.mediaType !== undefined
+                ? {
+                    mediaType: nextMediaType,
+                    mediaTypeManual: patch.mediaTypeManual ?? true,
+                    genres: nextGenres,
+                  }
                 : {}),
               posterUrl: nextPoster,
               backdropUrl: nextBackdrop,
@@ -3058,6 +3080,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         creator?: string;
         year?: number;
         coverUrl?: string;
+        overview?: string;
         totalUnits?: number;
         totalUnitsSource?: ReadItem['totalUnitsSource'];
         totalUnitsSyncedAt?: string;
@@ -3084,6 +3107,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           ...(typeof patch.year === 'number' && Number.isFinite(patch.year)
             ? { year: Math.round(patch.year) }
             : {}),
+          ...(patch.overview !== undefined ? { overview: patch.overview.trim() } : {}),
           coverUrl: cleanCover,
           backdropUrl: patch.coverUrl !== undefined ? cleanCover || item.backdropUrl : item.backdropUrl,
           totalUnits: nextTotal,
@@ -4567,7 +4591,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
                 : {}),
               coverUrl: cleanCover,
               backdropUrl: nextBackdrop,
-              ...(patch.overview?.trim() ? { overview: patch.overview.trim() } : {}),
+              ...(patch.overview !== undefined ? { overview: patch.overview.trim() } : {}),
               ...(patch.genres?.length ? { genres: patch.genres } : {}),
               ...(patch.platforms?.length ? { platforms: patch.platforms } : {}),
               ...(patch.igdbId ? { igdbId: patch.igdbId } : {}),
@@ -5621,17 +5645,26 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
   // Live additions
   const addLiveShowToStore = useCallback(
     (show: Show, andBookmark = true) => {
+      const existingShow = stateRef.current.shows[show.id];
+      const finalShow: Show = existingShow?.mediaTypeManual
+        ? {
+            ...show,
+            mediaType: existingShow.mediaType,
+            mediaTypeManual: true,
+            genres: syncAnimeGenre(show.genres || [], existingShow.mediaType === 'anime'),
+          }
+        : show;
       commitState((prev) => {
-        const exists = Boolean(prev.shows[show.id]);
-        const existingProgress = prev.showProgress[show.id];
+        const exists = Boolean(prev.shows[finalShow.id]);
+        const existingProgress = prev.showProgress[finalShow.id];
         return {
           ...prev,
-          shows: { ...prev.shows, [show.id]: show },
-          showOrder: exists ? prev.showOrder : [show.id, ...prev.showOrder],
+          shows: { ...prev.shows, [finalShow.id]: finalShow },
+          showOrder: exists ? prev.showOrder : [finalShow.id, ...prev.showOrder],
           showProgress: andBookmark
             ? {
                 ...prev.showProgress,
-                [show.id]: existingProgress
+                [finalShow.id]: existingProgress
                   ? { ...existingProgress, bookmarked: true }
                   : {
                       status: 'not_started',
@@ -5644,10 +5677,10 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         };
       });
       if (andBookmark) {
-        showToast(show.title, undefined, undefined, {
+        showToast(finalShow.title, undefined, undefined, {
           domain: 'watch',
-          subtitle: 'Added to Watch',
-          posterUrl: show.posterUrl,
+          subtitle: finalShow.mediaType === 'anime' ? 'Added to Watch · Anime' : 'Added to Watch',
+          posterUrl: finalShow.posterUrl,
         });
       }
     },

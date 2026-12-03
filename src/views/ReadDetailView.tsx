@@ -2392,6 +2392,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
         creator={item.comicPublisher || item.creator}
         year={item.year}
         coverUrl={activeCover}
+        overview={item.overview}
         unitLabel={item.unit === 'issues' ? 'issues' : 'chapters'}
         currentTotal={stats.total}
         totalSource={item.totalUnitsSource}

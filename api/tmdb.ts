@@ -133,6 +133,21 @@ export async function handleTmdbProxyRequest(
     };
   }
 
+  if (action === 'trending-anime') {
+    const r = await tmdbFetchJson('/discover/tv', credential, {
+      with_genres: '16',
+      with_original_language: 'ja',
+      sort_by: 'popularity.desc',
+      language: 'en-US',
+      page: 1,
+    });
+    return {
+      status: 200,
+      body: r.ok && r.data ? { configured: true, ...r.data } : { configured: true, results: [] },
+      cacheControl: 'public, s-maxage=1800, stale-while-revalidate=21600',
+    };
+  }
+
   if (action === 'upcoming-movies') {
     const r = await tmdbFetchJson('/movie/upcoming', credential, {
       language: 'en-US',

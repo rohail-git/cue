@@ -31,6 +31,7 @@ export interface FixMediaSavePatch {
   year?: number;
   coverUrl?: string;
   overview?: string;
+  showMediaType?: 'tv' | 'anime';
 }
 
 export function FixMediaInfoModal({
@@ -42,6 +43,7 @@ export function FixMediaInfoModal({
   year,
   coverUrl,
   overview,
+  showMediaType,
   unitLabel,
   currentTotal,
   totalSource,
@@ -61,6 +63,7 @@ export function FixMediaInfoModal({
   year?: number;
   coverUrl?: string;
   overview?: string;
+  showMediaType?: 'tv' | 'anime';
   unitLabel: 'chapters' | 'issues' | 'episodes' | 'missions' | 'acts' | 'milestones';
   currentTotal: number;
   totalSource?: 'api' | 'estimated' | 'manual';
@@ -83,6 +86,7 @@ export function FixMediaInfoModal({
   const [yearDraft, setYearDraft] = useState(year ? String(year) : '');
   const [coverDraft, setCoverDraft] = useState(coverUrl || '');
   const [overviewDraft, setOverviewDraft] = useState(overview || '');
+  const [showTypeDraft, setShowTypeDraft] = useState<'tv' | 'anime'>(showMediaType || 'tv');
 
   useModalBackHandler(open, onClose);
 
@@ -99,7 +103,8 @@ export function FixMediaInfoModal({
     setYearDraft(year ? String(year) : '');
     setCoverDraft(coverUrl || '');
     setOverviewDraft(overview || '');
-  }, [open, currentTotal, title, creator, year, coverUrl, overview, autoExpandDetails]);
+    setShowTypeDraft(showMediaType || 'tv');
+  }, [open, currentTotal, title, creator, year, coverUrl, overview, showMediaType, autoExpandDetails]);
 
   if (!open) return null;
 
@@ -195,6 +200,9 @@ export function FixMediaInfoModal({
     if (overviewDraft.trim() !== (overview || '').trim()) {
       patch.overview = overviewDraft.trim();
     }
+    if (kind === 'show' && showMediaType && showTypeDraft !== showMediaType) {
+      patch.showMediaType = showTypeDraft;
+    }
     onSave(patch);
     onClose();
   };
@@ -277,6 +285,35 @@ export function FixMediaInfoModal({
             {refreshFeedback && (
               <p className="text-[11.5px] text-ink-dim leading-snug">{refreshFeedback}</p>
             )}
+          </div>
+        )}
+
+        {kind === 'show' && (
+          <div className="rounded-2xl bg-surface border border-white/[0.08] p-3.5 space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-ink-dim">
+              Classification
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {(
+                [
+                  { id: 'tv', label: 'TV Show' },
+                  { id: 'anime', label: 'Anime' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setShowTypeDraft(opt.id)}
+                  className={`py-2 px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                    showTypeDraft === opt.id
+                      ? 'border-brand bg-brand/15 text-ink'
+                      : 'border-white/10 bg-background text-ink-dim hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

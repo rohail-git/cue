@@ -72,6 +72,8 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
       const s = state.shows[id];
       const prog = state.showProgress[id];
       if (!s || !prog?.bookmarked || filter === 'movie') continue;
+      if (filter === 'tv' && s.mediaType === 'anime') continue;
+      if (filter === 'anime' && s.mediaType !== 'anime') continue;
       const b = getMediaCollectionBadge('show', s, prog);
       if (b.hasAnyOwned) owned += 1;
       if (b.hasAnyWishlist) wishlist += 1;
@@ -141,7 +143,12 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
       const shows = state.showOrder
         .map((id) => state.shows[id])
         .filter((s): s is Show => Boolean(s) && Boolean(state.showProgress[s.id]?.bookmarked))
-        .filter(() => filter !== 'movie')
+        .filter((s) => {
+          if (filter === 'movie') return false;
+          if (filter === 'tv') return s.mediaType !== 'anime';
+          if (filter === 'anime') return s.mediaType === 'anime';
+          return true;
+        })
         .filter((s) => {
           if (watchShelfFilter === 'all') return true;
           const b = getMediaCollectionBadge('show', s, state.showProgress[s.id]);
@@ -375,7 +382,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
         <BingersMediaRow
           key={show.id}
           title={show.title}
-          badgeLabel="Show"
+          badgeLabel={show.mediaType === 'anime' ? 'Anime' : 'Show'}
           badgeClassName="bg-watch/15 text-watch"
           posterUrl={show.posterUrl}
           primaryLine={
@@ -417,7 +424,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
       <BingersMediaRow
         key={show.id}
         title={show.title}
-        badgeLabel="Show"
+        badgeLabel={show.mediaType === 'anime' ? 'Anime' : 'Show'}
         badgeClassName="bg-watch/15 text-watch"
         posterUrl={show.posterUrl}
         posterTag={next?.number === 1 ? 'PREMIERE' : undefined}
@@ -632,6 +639,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
   const filterTabs: { id: WatchFilter; label: string }[] = [
     { id: 'all', label: 'All' },
     { id: 'tv', label: 'Shows' },
+    { id: 'anime', label: 'Anime' },
     { id: 'movie', label: 'Movies' },
   ];
 
@@ -762,7 +770,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
                   <Tv className="w-7 h-7 text-watch mx-auto mb-2.5 opacity-80" />
                   <p className="font-display font-bold text-lg text-ink">No upcoming releases yet</p>
                   <p className="text-xs text-ink-dim mt-1">
-                    Add shows in Search to see upcoming episode schedules here.
+                    Add shows or anime in Search to see upcoming episode schedules here.
                   </p>
                 </div>
               )}
@@ -779,10 +787,16 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
                 <div className="rounded-[22px] bg-surface border border-white/[0.06] p-8 text-center my-4">
                   <Tv className="w-8 h-8 text-watch mx-auto mb-3 opacity-85" />
                   <h2 className="font-display font-bold text-[20px] text-ink">
-                    Nothing in Watch yet
+                    {filter === 'anime'
+                      ? 'No anime in Watch yet'
+                      : filter === 'movie'
+                        ? 'No movies in Watch yet'
+                        : filter === 'tv'
+                          ? 'No TV shows in Watch yet'
+                          : 'Nothing in Watch yet'}
                   </h2>
                   <p className="text-sm text-ink-dim mt-1 max-w-sm mx-auto">
-                    Search for shows and movies to start tracking episodes and rewatches.
+                    Search for TV shows, anime, and movies to start tracking episodes and rewatches.
                   </p>
                   <div className="mt-4 flex items-center justify-center gap-2.5 flex-wrap">
                     <button
@@ -880,6 +894,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
             notStartedShows.length +
             finishedShows.length +
             watchlistMovies.length +
+            upcomingMovies.length +
             watchedMovies.length
           }
           lists={state.lists}
@@ -888,7 +903,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
             for (const s of [...watchingShows, ...caughtUpShows, ...notStartedShows, ...finishedShows]) {
               all[`show:${s.id}`] = { kind: 'show', id: s.id };
             }
-            for (const m of [...watchlistMovies, ...watchedMovies]) {
+            for (const m of [...watchlistMovies, ...upcomingMovies, ...watchedMovies]) {
               all[`movie:${m.id}`] = { kind: 'movie', id: m.id };
             }
             setSelectedMap(all);

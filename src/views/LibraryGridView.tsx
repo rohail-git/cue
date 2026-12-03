@@ -49,6 +49,7 @@ export function LibraryGridView({
     mode === 'list' ? 'all' : mode
   );
   const [filter, setFilter] = useState<'all' | 'active' | 'queued' | 'done' | 'owned' | 'wishlist'>('all');
+  const [watchCategoryFilter, setWatchCategoryFilter] = useState<'all' | 'tv' | 'anime' | 'movie'>('all');
   const [stepSeriesDraft, setStepSeriesDraft] = useState('');
   const [stepNumDraft, setStepNumDraft] = useState('');
   const [selectMode, setSelectMode] = useState(false);
@@ -60,6 +61,7 @@ export function LibraryGridView({
     if (mode !== 'list') {
       setActiveTab(mode);
       setFilter('all');
+      setWatchCategoryFilter('all');
       setSelectMode(false);
       setSelectedMap({});
     }
@@ -68,6 +70,7 @@ export function LibraryGridView({
   const handleDomainTabChange = (nextTab: LibraryDomainTab) => {
     setActiveTab(nextTab);
     setFilter('all');
+    setWatchCategoryFilter('all');
     setSelectMode(false);
     setSelectedMap({});
   };
@@ -478,10 +481,11 @@ export function LibraryGridView({
       return {
         kind: 'show' as const,
         domain: 'watch' as const,
+        mediaType: s.mediaType,
         id: s.id,
         title: s.title,
         year: s.year,
-        subtitle: String(s.year),
+        subtitle: s.mediaType === 'anime' ? `Anime · ${s.year}` : String(s.year),
         poster: s.posterUrl,
         ratio: st.progressRatio,
         bucket: st.isFinished ? ('done' as const) : st.watchedUnique > 0 ? ('active' as const) : ('queued' as const),
@@ -501,6 +505,7 @@ export function LibraryGridView({
       return {
         kind: 'movie' as const,
         domain: 'watch' as const,
+        mediaType: 'movie' as const,
         id: m.id,
         title: m.title,
         year: m.year,
@@ -790,9 +795,13 @@ export function LibraryGridView({
   }
 
   if (activeTab === 'watch') {
-    const ownedWatchCount = allWatch.filter((x) => x.col.hasAnyOwned).length;
-    const wishWatchCount = allWatch.filter((x) => x.col.hasAnyWishlist).length;
-    const combined = allWatch.filter((x) => {
+    const categoryFiltered = allWatch.filter((x) => {
+      if (watchCategoryFilter === 'all') return true;
+      return x.mediaType === watchCategoryFilter;
+    });
+    const ownedWatchCount = categoryFiltered.filter((x) => x.col.hasAnyOwned).length;
+    const wishWatchCount = categoryFiltered.filter((x) => x.col.hasAnyWishlist).length;
+    const combined = categoryFiltered.filter((x) => {
       if (filter === 'all') return true;
       if (filter === 'owned') return x.col.hasAnyOwned;
       if (filter === 'wishlist') return x.col.hasAnyWishlist;
@@ -815,6 +824,29 @@ export function LibraryGridView({
           </h1>
         </div>
         {renderDomainTabs()}
+        <div className="flex items-center gap-1.5 mb-2.5 overflow-x-auto no-scrollbar">
+          {(
+            [
+              { id: 'all', label: 'All' },
+              { id: 'tv', label: 'Shows' },
+              { id: 'anime', label: 'Anime' },
+              { id: 'movie', label: 'Movies' },
+            ] as const
+          ).map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setWatchCategoryFilter(cat.id)}
+              className={`px-3 py-1 rounded-full text-xs font-semibold border shrink-0 transition-colors ${
+                watchCategoryFilter === cat.id
+                  ? 'bg-watch/15 border-watch/40 text-watch'
+                  : 'bg-surface border-white/10 text-ink-dim hover:text-ink'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
         <div className="flex items-center justify-between gap-2 mb-5 overflow-x-auto no-scrollbar">
           <div className="flex gap-2">
             {[
@@ -907,7 +939,9 @@ export function LibraryGridView({
                 )}
               </div>
               <p className="mt-2 text-sm font-medium text-ink truncate">{item.title}</p>
-              <p className="text-xs text-ink-dim tabular-nums">{item.year}</p>
+              <p className="text-xs text-ink-dim tabular-nums">
+                {item.mediaType === 'anime' ? `Anime · ${item.year}` : item.year}
+              </p>
             </button>
             );
           })}

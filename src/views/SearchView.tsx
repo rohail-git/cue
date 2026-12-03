@@ -96,7 +96,8 @@ const sessionSearchState: SessionSearchSnapshot = {
 };
 
 function badgeLabelForItem(item: LiveSearchResult): string {
-  if (item.mediaType === 'tv' || item.mediaType === 'anime') return 'SHOW';
+  if (item.mediaType === 'tv') return 'SHOW';
+  if (item.mediaType === 'anime') return 'ANIME';
   if (item.mediaType === 'movie') return 'MOVIE';
   if (item.mediaType === 'manga') return 'MANGA';
   if (item.mediaType === 'comic') return 'COMIC';
@@ -329,11 +330,11 @@ export function SearchView({
         items.push({
           domain: 'watch',
           kind: 'show',
-          mediaType: 'tv',
+          mediaType: s.mediaType === 'anime' ? 'anime' : 'tv',
           id: s.id,
           title: s.title,
           year: s.year,
-          badge: 'Show',
+          badge: s.mediaType === 'anime' ? 'Anime' : 'Show',
           genres: s.genres,
           rating: s.rating,
           posterUrl: s.posterUrl,
@@ -948,7 +949,11 @@ export function SearchView({
                                 : 'bg-play/15 text-play'
                           }`}
                         >
-                          {item.mediaType === 'tv' ? 'Show' : item.mediaType}
+                          {item.mediaType === 'tv'
+                            ? 'Show'
+                            : item.mediaType === 'anime'
+                              ? 'Anime'
+                              : item.mediaType}
                         </span>
                         {item.comicKind === 'series' ? (
                           <span className="text-[9.5px] font-semibold uppercase tracking-wide px-1.5 py-[2px] rounded border border-read/35 bg-read/10 text-read shrink-0 leading-none">

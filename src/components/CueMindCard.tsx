@@ -47,7 +47,8 @@ let cachedLiveDiscoverPool: { ts: number; items: LiveSearchResult[] } | null = n
 const DISCOVER_POOL_TTL_MS = 10 * 60_000;
 
 function formatBadgeLabel(item: LiveSearchResult): string {
-  if (item.mediaType === 'tv' || item.mediaType === 'anime') return 'SHOW';
+  if (item.mediaType === 'tv') return 'SHOW';
+  if (item.mediaType === 'anime') return 'ANIME';
   if (item.mediaType === 'movie') return 'MOVIE';
   if (item.mediaType === 'manga') return 'MANGA';
   if (item.mediaType === 'comic') return 'COMIC';

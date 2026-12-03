@@ -122,6 +122,7 @@ export interface Show {
   genres: string[];
   rating: number;
   mediaType: 'tv' | 'anime';
+  mediaTypeManual?: boolean;
   posterUrl: string;
   backdropUrl: string;
   overview: string;

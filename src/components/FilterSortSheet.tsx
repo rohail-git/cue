@@ -37,6 +37,7 @@ export function FilterSortSheet({ domain }: { domain: MediaDomain }) {
   const watchFilters: { value: WatchFilter; label: string }[] = [
     { value: 'all', label: 'All' },
     { value: 'tv', label: 'Shows' },
+    { value: 'anime', label: 'Anime' },
     { value: 'movie', label: 'Movies' },
   ];
 
@@ -118,7 +119,7 @@ export function FilterSortSheet({ domain }: { domain: MediaDomain }) {
           <p className="text-xs font-semibold uppercase tracking-wider text-ink-dim mb-2.5">
             Category
           </p>
-          <div className={`grid ${domain === 'watch' ? 'grid-cols-3' : 'grid-cols-4'} gap-1.5`}>
+          <div className="grid grid-cols-4 gap-1.5">
             {domain === 'watch' &&
               watchFilters.map((opt) => (
                 <button

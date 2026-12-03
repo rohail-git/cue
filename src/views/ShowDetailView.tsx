@@ -17,6 +17,7 @@ import {
   Plus,
   RotateCcw,
   Star,
+  Tv,
   Wrench,
   X,
 } from 'lucide-react';
@@ -83,6 +84,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
     deleteCompletionRun,
     updateShowEpisodes,
     updateShowMetadata,
+    showToast,
     addJournalEntry,
     toggleItemInList,
     createCustomList,
@@ -518,6 +520,26 @@ export function ShowDetailView({ showId }: { showId: string }) {
               <button
                 type="button"
                 onClick={() => {
+                  const nextType = show.mediaType === 'anime' ? 'tv' : 'anime';
+                  updateShowMetadata(show.id, {
+                    mediaType: nextType,
+                    mediaTypeManual: true,
+                  });
+                  showToast(show.title, undefined, undefined, {
+                    domain: 'watch',
+                    subtitle: nextType === 'anime' ? 'Moved to Anime' : 'Moved to Shows',
+                    posterUrl: show.posterUrl,
+                  });
+                  setMenuOpen(false);
+                }}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm text-ink hover:bg-white/8 text-left"
+              >
+                <Tv className="w-4 h-4 text-watch" />
+                <span>{show.mediaType === 'anime' ? 'Move to Shows' : 'Move to Anime'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setFixModalOpen(true);
                   setMenuOpen(false);
                 }}
@@ -556,7 +578,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
           <div className="min-w-0 pb-1">
             <div className="flex items-center gap-1.5 flex-wrap mb-1.5">
               <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-brand/20 text-brand">
-                Series
+                {show.mediaType === 'anime' ? 'Anime' : 'Series'}
               </span>
             </div>
             <h1 className="font-display font-extrabold text-2xl sm:text-4xl text-ink tracking-tight leading-tight">
@@ -738,7 +760,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
                   value={progress?.rating}
                   ratingSource={progress?.ratingSource}
                   onChange={(r) => rateShow(show.id, r, 'manual')}
-                  promptLabel="Rate this show"
+                  promptLabel={show.mediaType === 'anime' ? 'Rate this anime' : 'Rate this show'}
                   ariaPrefix={`Rate ${show.title}`}
                 />
               </section>
@@ -1423,6 +1445,8 @@ export function ShowDetailView({ showId }: { showId: string }) {
         title={show.title}
         year={show.year}
         coverUrl={show.posterUrl}
+        overview={show.overview}
+        showMediaType={show.mediaType}
         unitLabel="episodes"
         currentTotal={stats.totalEpisodes}
         refreshLabel="Refresh episodes"
@@ -1459,7 +1483,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
                 externalId: show.tmdbId || show.tvmazeId || show.id,
                 title: show.title,
                 year: show.year,
-                mediaType: 'tv',
+                mediaType: show.mediaType,
                 genres: show.genres,
                 rating: show.rating,
                 posterUrl: show.posterUrl,
@@ -1471,6 +1495,12 @@ export function ShowDetailView({ showId }: { showId: string }) {
             );
             if (refreshed.seasons.length > 0) {
               updateShowEpisodes(show.id, refreshed.seasons, refreshed.cast, refreshed.runtimeAvg);
+              if (!show.mediaTypeManual && refreshed.mediaType !== show.mediaType) {
+                updateShowMetadata(show.id, {
+                  mediaType: refreshed.mediaType,
+                  mediaTypeManual: false,
+                });
+              }
               const totalEps = refreshed.seasons.reduce((sum, s) => sum + s.episodes.length, 0);
               return {
                 total: totalEps || refreshed.totalEpisodes,
@@ -1485,7 +1515,11 @@ export function ShowDetailView({ showId }: { showId: string }) {
             title: patch.title,
             year: patch.year,
             posterUrl: patch.coverUrl,
+            overview: patch.overview,
             totalEpisodes: patch.totalUnits,
+            ...(patch.showMediaType !== undefined
+              ? { mediaType: patch.showMediaType, mediaTypeManual: true }
+              : {}),
           });
         }}
       />
