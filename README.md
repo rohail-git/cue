@@ -38,7 +38,7 @@ Cue separates media tracking into two layers so you never double-log progress:
 
 | File | Purpose |
 | --- | --- |
-| `api/tmdb.ts` | TMDB proxy for shows, anime (`action=trending-anime`), movies, trending rails, and watch providers |
+| `api/tmdb.ts` | TMDB proxy for shows, live AniList → TMDB multi-season `trending-anime` resolver, movies, trending rails, and watch providers |
 | `api/igdb.ts` | IGDB / Twitch game search, discovery feeds, and IGDB + Steam stub enrichment (`action=enrich`) |
 | `api/trending-games.ts` | Trending & recent game discovery feed |
 | `api/comic-series.ts` | Comic series, Dark Horse / IDW / BOOM! / Fandom / optional Comic Vine runs, omnibuses & single issues |

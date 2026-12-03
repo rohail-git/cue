@@ -61,6 +61,153 @@ function getDateWindow(daysBack = 185) {
   };
 }
 
+export function stripAnimeSeasonSuffix(title: string): string {
+  return title
+    .replace(/\s*[:\-–—]\s*(?:the\s+)?(?:final|new|last)\s+season(?:\s*part\s*\d+)?$/i, '')
+    .replace(/\s*\(?\b(?:season|series|part|cour)\s*\d+\)?$/i, '')
+    .replace(/\s+\d+(?:st|nd|rd|th)\s+season$/i, '')
+    .replace(/\s+(?:II|III|IV|V|VI)$/i, '')
+    .replace(/\s+2$/i, '')
+    .trim();
+}
+
+interface AniListTrendingAnimeEntry {
+  english?: string;
+  romaji?: string;
+  year?: number;
+}
+
+async function fetchAniListTrendingAnimeTitles(limit = 22): Promise<AniListTrendingAnimeEntry[]> {
+  try {
+    const query = `query ($perPage: Int) {
+      Page(perPage: $perPage) {
+        media(type: ANIME, format_in: [TV, ONA], status: RELEASING, sort: [TRENDING_DESC, POPULARITY_DESC]) {
+          title { english romaji }
+          startDate { year }
+          isAdult
+        }
+      }
+    }`;
+    const res = await fetch('https://graphql.anilist.co', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ query, variables: { perPage: limit } }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      data?: {
+        Page?: {
+          media?: Array<{
+            title?: { english?: string; romaji?: string };
+            startDate?: { year?: number };
+            isAdult?: boolean;
+          }>;
+        };
+      };
+    };
+    return (json.data?.Page?.media || [])
+      .filter((m) => !m.isAdult && (m.title?.english || m.title?.romaji))
+      .map((m) => ({
+        english: m.title?.english || undefined,
+        romaji: m.title?.romaji || undefined,
+        year: m.startDate?.year || undefined,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+interface TmdbTvResult {
+  id: number;
+  name?: string;
+  original_name?: string;
+  first_air_date?: string;
+  poster_path?: string;
+  backdrop_path?: string;
+  overview?: string;
+  vote_average?: number;
+  vote_count?: number;
+  original_language?: string;
+  origin_country?: string[];
+  genre_ids?: number[];
+  popularity?: number;
+}
+
+function normAnimeTitle(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[:\-–—_.,!?'’"()[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function resolveAnimeToTmdbShow(
+  entry: AniListTrendingAnimeEntry,
+  credential: string
+): Promise<TmdbTvResult | null> {
+  const candidates = Array.from(
+    new Set(
+      [
+        entry.english ? stripAnimeSeasonSuffix(entry.english) : '',
+        entry.romaji ? stripAnimeSeasonSuffix(entry.romaji) : '',
+        entry.english || '',
+        entry.romaji || '',
+      ]
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 2)
+    )
+  );
+
+  for (const query of candidates.slice(0, 2)) {
+    const res = await tmdbFetchJson('/search/tv', credential, {
+      query,
+      language: 'en-US',
+      include_adult: 'false',
+      page: 1,
+    });
+    if (!res.ok || !res.data) continue;
+    const list = (Array.isArray(res.data.results) ? res.data.results : []) as TmdbTvResult[];
+    const qNorm = normAnimeTitle(query);
+    let best: TmdbTvResult | null = null;
+    let bestScore = -999;
+
+    for (const r of list) {
+      if (!r.id || !r.poster_path || !r.name) continue;
+      const hasAnimation = Array.isArray(r.genre_ids) && r.genre_ids.includes(16);
+      const isJa = r.original_language === 'ja' || r.origin_country?.includes('JP');
+      const isKids = Array.isArray(r.genre_ids) && r.genre_ids.includes(10762);
+      if (!hasAnimation && !isJa) continue;
+
+      let sc = 0;
+      if (hasAnimation) sc += 45;
+      if (isJa) sc += 40;
+      if (isKids) sc -= 20;
+
+      const nameNorm = normAnimeTitle(r.name);
+      const origNorm = r.original_name ? normAnimeTitle(r.original_name) : '';
+      if (nameNorm === qNorm || origNorm === qNorm) sc += 55;
+      else if (nameNorm.startsWith(qNorm) || origNorm.startsWith(qNorm)) sc += 30;
+      else if (nameNorm.includes(qNorm) || qNorm.includes(nameNorm)) sc += 15;
+      else sc -= 25;
+
+      sc += Math.min(20, Math.log10(Math.max(1, r.popularity || 1)) * 6);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = r;
+      }
+    }
+
+    if (best && bestScore >= 60) {
+      return best;
+    }
+  }
+  return null;
+}
+
 /** Handles `/api/tmdb` proxy requests cleanly with strict action whitelisting. */
 export async function handleTmdbProxyRequest(
   params: URLSearchParams,
@@ -134,16 +281,50 @@ export async function handleTmdbProxyRequest(
   }
 
   if (action === 'trending-anime') {
-    const r = await tmdbFetchJson('/discover/tv', credential, {
-      with_genres: '16',
-      with_original_language: 'ja',
-      sort_by: 'popularity.desc',
-      language: 'en-US',
-      page: 1,
-    });
+    const aniList = await fetchAniListTrendingAnimeTitles(22);
+    const resolved: TmdbTvResult[] = [];
+    const seenIds = new Set<number>();
+
+    // Resolve live AniList trending titles to unified TMDB multi-season TV shows in capped batches
+    const CONCURRENCY = 6;
+    for (let i = 0; i < aniList.length && resolved.length < 18; i += CONCURRENCY) {
+      const batch = aniList.slice(i, i + CONCURRENCY);
+      const hits = await Promise.all(batch.map((e) => resolveAnimeToTmdbShow(e, credential)));
+      for (const hit of hits) {
+        if (hit && !seenIds.has(hit.id)) {
+          seenIds.add(hit.id);
+          resolved.push(hit);
+        }
+      }
+    }
+
+    // Top up any remaining slots using currently airing non-Kids modern Japanese animation
+    if (resolved.length < 15) {
+      const recentWin = getDateWindow(45);
+      const r = await tmdbFetchJson('/discover/tv', credential, {
+        with_genres: '16',
+        with_original_language: 'ja',
+        without_genres: '10762',
+        'air_date.gte': recentWin.cutoffIso,
+        'air_date.lte': recentWin.todayIso,
+        'first_air_date.gte': '2018-01-01',
+        sort_by: 'popularity.desc',
+        language: 'en-US',
+        page: 1,
+      });
+      const fallbackList = (r.ok && r.data && Array.isArray(r.data.results) ? r.data.results : []) as TmdbTvResult[];
+      for (const hit of fallbackList) {
+        if (hit.id && hit.poster_path && hit.name && !seenIds.has(hit.id)) {
+          seenIds.add(hit.id);
+          resolved.push(hit);
+        }
+        if (resolved.length >= 18) break;
+      }
+    }
+
     return {
       status: 200,
-      body: r.ok && r.data ? { configured: true, ...r.data } : { configured: true, results: [] },
+      body: { configured: true, results: resolved },
       cacheControl: 'public, s-maxage=1800, stale-while-revalidate=21600',
     };
   }

@@ -987,7 +987,7 @@ async function fetchTrendingAnime(
   limit: number,
   tmdbApiKey?: string
 ): Promise<LiveSearchResult[]> {
-  const win = getRecentDateWindow(185);
+  const win = getRecentDateWindow(45);
   const useTmdb = await isTmdbAvailable(tmdbApiKey);
 
   if (useTmdb) {
@@ -995,7 +995,7 @@ async function fetchTrendingAnime(
       const userKey = tmdbApiKey?.trim();
       const url =
         userKey && userKey.length > 8
-          ? `https://api.themoviedb.org/3/discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc&language=en-US&page=1&api_key=${encodeURIComponent(
+          ? `https://api.themoviedb.org/3/discover/tv?with_genres=16&with_original_language=ja&without_genres=10762&air_date.gte=${win.cutoffIso}&air_date.lte=${win.todayIso}&first_air_date.gte=2018-01-01&sort_by=popularity.desc&language=en-US&page=1&api_key=${encodeURIComponent(
               userKey
             )}`
           : '/api/tmdb?action=trending-anime';
