@@ -601,11 +601,15 @@ export async function searchLiveMedia(
 
   if (wantsRead) {
     const { baseQuery } = extractQueryYear(trimmed);
+    const readQuery = baseQuery || trimmed;
     if (mediaFilter === 'all' || mediaFilter === 'read' || mediaFilter === 'comic') {
       tasks.push(searchComicSeries(trimmed));
-      tasks.push(searchOpenLibrary(baseQuery || trimmed));
+      tasks.push(searchOpenLibrary(readQuery));
     } else if (mediaFilter === 'novel') {
-      tasks.push(searchOpenLibrary(baseQuery || trimmed));
+      tasks.push(searchOpenLibrary(readQuery));
+    }
+    if (mediaFilter === 'all' || mediaFilter === 'read' || mediaFilter === 'novel') {
+      tasks.push(searchAppleBooks(readQuery));
     }
     if (
       mediaFilter === 'all' ||
@@ -613,7 +617,7 @@ export async function searchLiveMedia(
       mediaFilter === 'manga' ||
       mediaFilter === 'novel'
     ) {
-      tasks.push(searchAniListManga(baseQuery || trimmed));
+      tasks.push(searchAniListManga(readQuery));
     }
   }
 
@@ -3015,7 +3019,9 @@ async function searchOpenLibrary(query: string): Promise<LiveSearchResult[]> {
   const queryIsLatin = !hasNonLatinScript(query);
   try {
     const res = await fetch(
-      `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&language=eng&limit=20&fields=key,title,subtitle,author_name,first_publish_year,cover_i,number_of_pages_median,subject,edition_count,readinglog_count,ratings_count`
+      `https://openlibrary.org/search.json?q=${encodeURIComponent(query)}&language=eng&limit=20&fields=key,title,subtitle,author_name,first_publish_year,cover_i,number_of_pages_median,subject,edition_count,readinglog_count,ratings_count`,
+      undefined,
+      { timeoutMs: 6500 }
     );
     if (!res.ok) return [];
     const data = (await res.json()) as {
@@ -3178,6 +3184,158 @@ async function searchOpenLibrary(query: string): Promise<LiveSearchResult[]> {
     }
 
     return collapsed
+      .sort((a, b) => (b.popularityScore || 0) - (a.popularityScore || 0))
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
+
+function cleanAppleBookTitle(raw: string): string {
+  return (
+    raw
+      .replace(
+        /\s*[:\-–—]\s*(?:a\s+gma\s+book\s+club\s+pick|a\s+reese(?:'s)?\s+book\s+club\s+pick|a\s+read\s+with\s+jenna\s+pick|oprah(?:'s)?\s+book\s+club(?:\s+pick)?|a\s+novel|an?\s+international\s+bestseller|#\d+\s+new\s+york\s+times\s+bestseller|movie\s+tie-in).*$/i,
+        ''
+      )
+      .replace(/\s*\(\s*(?:a\s+novel|movie\s+tie-in|book\s+club\s+edition|unabridged)\s*\)\s*$/i, '')
+      .trim() || raw.trim()
+  );
+}
+
+const APPLE_BOOK_SPAM_PUBLISHERS_RE =
+  /\b(?:dailysbooks|supersummary|instant-summary|turbo-learning|instaread|blinkist|sparknotes|cliffs?notes|litcharts|bright\s+summaries|bookrags|shmoop|shortform|worth\s+books|fastreads|readtrepreneur|quickread|antelope\s+publishing|go\s*books|executive\s+books)\b/i;
+
+const APPLE_BOOK_SPAM_TITLE_RE =
+  /\b(?:conversation starters?|discussion prompts?|study guides?|detailed summary|book summary|summary\s+(?:of|&|and)|chapter-by-chapter|workbooks?|trivia|lesson plans?|reading guide)\b|\bsummary$/i;
+
+function isAppleBookNoise(
+  trackName: string,
+  artistName: string,
+  genres: string[],
+  query: string
+): boolean {
+  const genresJoined = genres.join(' ');
+  const qLower = query.toLowerCase();
+  if (/\b(?:comic|graphic\s+novel|manga)\b/i.test(genresJoined)) return true;
+  if (
+    /\b(?:study\s+aids?|reference|education)\b/i.test(genresJoined) &&
+    !/\b(?:study|guide|reference|education)\b/.test(qLower)
+  ) {
+    return true;
+  }
+  if (APPLE_BOOK_SPAM_PUBLISHERS_RE.test(artistName)) return true;
+  if (
+    APPLE_BOOK_SPAM_TITLE_RE.test(trackName) &&
+    !/\b(?:summary|study|guide|workbook|trivia)\b/.test(qLower)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractIsbn13FromUrl(url?: string): string | undefined {
+  if (!url) return undefined;
+  const m = url.match(/(97[89]\d{10})/);
+  return m?.[1];
+}
+
+async function searchAppleBooks(query: string): Promise<LiveSearchResult[]> {
+  const queryIsLatin = !hasNonLatinScript(query);
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=ebook&limit=15`,
+      undefined,
+      { timeoutMs: 6000 }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{
+        trackId?: number;
+        trackName?: string;
+        artistName?: string;
+        releaseDate?: string;
+        artworkUrl100?: string;
+        artworkUrl512?: string;
+        description?: string;
+        genres?: string[];
+        primaryGenreName?: string;
+        averageUserRating?: number;
+        userRatingCount?: number;
+      }>;
+    };
+
+    const byKey = new Map<string, LiveSearchResult>();
+    for (const r of data.results || []) {
+      const rawName = (r.trackName || '').trim();
+      const authorName = (r.artistName || '').trim() || 'Author';
+      const genresList = [
+        ...(r.primaryGenreName ? [r.primaryGenreName] : []),
+        ...(Array.isArray(r.genres) ? r.genres : []),
+      ];
+      if (!rawName || !r.trackId || !r.artworkUrl100) continue;
+      if (queryIsLatin && hasNonLatinScript(rawName)) continue;
+      if (isAppleBookNoise(rawName, authorName, genresList, query)) continue;
+
+      const cleanedTitle = cleanAppleBookTitle(rawName);
+      const workKey = `${canonicalReadWorkKey(cleanedTitle)}::${normalizeTitleKey(authorName)}`;
+      const ratingCount = r.userRatingCount || 0;
+      const ratingVal =
+        typeof r.averageUserRating === 'number' && r.averageUserRating > 0
+          ? Number(r.averageUserRating.toFixed(1))
+          : 4.5;
+      const isKids = genresList.some((g) => /kids|juvenile|picture/i.test(g));
+      const basePopularity = Math.min(
+        95,
+        Math.round(Math.log10(Math.max(1, ratingCount + 5)) * 20)
+      );
+      const popularityScore = isKids ? Math.max(5, basePopularity - 18) : basePopularity;
+
+      const existing = byKey.get(workKey);
+      if (existing && (existing.popularity || 0) >= ratingCount) continue;
+
+      const posterUrl = upscaleAppleArtwork(r.artworkUrl100);
+      const cleanGenres = Array.from(
+        new Set(
+          genresList
+            .map((g) => g.trim())
+            .filter(
+              (g) =>
+                g.length >= 3 &&
+                !/^(?:books|ebooks|fiction\s*&\s*literature)$/i.test(g)
+            )
+        )
+      ).slice(0, 2);
+
+      const year = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) || 2020 : 2020;
+      const isbn = extractIsbn13FromUrl(r.artworkUrl100);
+      const cleanOverview = stripHtml(r.description).trim();
+
+      byKey.set(workKey, {
+        domain: 'read',
+        kind: 'read',
+        id: `itunes-book-${r.trackId}`,
+        source: 'itunes',
+        externalId: String(r.trackId),
+        title: cleanedTitle,
+        subtitle: authorName,
+        year,
+        mediaType: 'novel',
+        genres: cleanGenres.length > 0 ? cleanGenres : ['Fiction'],
+        rating: ratingVal,
+        posterUrl,
+        backdropUrl: posterUrl,
+        overview: cleanOverview || `${cleanedTitle} by ${authorName}.`,
+        director: authorName,
+        totalUnits: 28,
+        totalUnitsEstimated: true,
+        ...(isbn ? { isbn } : {}),
+        popularity: ratingCount,
+        popularityScore,
+      });
+    }
+
+    return Array.from(byKey.values())
       .sort((a, b) => (b.popularityScore || 0) - (a.popularityScore || 0))
       .slice(0, 8);
   } catch {
