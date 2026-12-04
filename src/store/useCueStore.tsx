@@ -410,6 +410,7 @@ interface CueContextValue {
   setReadEdition: (readId: string, edition: ComicEditionId) => void;
   selectComicEdition: (readId: string, editionRecord: ComicEditionRecord) => void;
   updateReadEditionsCatalog: (readId: string, editions: ComicEditionRecord[]) => void;
+  dismissComicEdition: (readId: string, editionId: string) => void;
   updateReadIssueDetails: (
     readId: string,
     issueDetails: Record<number, ComicIssueMeta>,
@@ -3941,8 +3942,12 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
       commitState((prev) => {
         const item = prev.readItems[readId];
         if (!item) return prev;
-        const customExisting = (item.editions || []).filter((e) => e.source === 'custom');
-        const merged = mergeComicEditionCatalog(editions, customExisting);
+        const dismissedSet = new Set(item.dismissedEditionIds || []);
+        const filteredIncoming = editions.filter((e) => !dismissedSet.has(e.id));
+        const customExisting = (item.editions || []).filter(
+          (e) => e.source === 'custom' && !dismissedSet.has(e.id)
+        );
+        const merged = mergeComicEditionCatalog(filteredIncoming, customExisting);
         return {
           ...prev,
           readItems: {
@@ -3956,6 +3961,63 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
       });
     },
     []
+  );
+
+  const dismissComicEdition = useCallback(
+    (readId: string, editionId: string) => {
+      let didHide = false;
+      commitState((prev) => {
+        const item = prev.readItems[readId];
+        if (!item) return prev;
+        const existingDismissed = item.dismissedEditionIds || [];
+        const nextDismissed = existingDismissed.includes(editionId)
+          ? existingDismissed
+          : [...existingDismissed, editionId];
+        const nextEditions = (item.editions || []).filter((e) => e.id !== editionId);
+        const existingProg = prev.readProgress[readId];
+        const nextProg = existingProg
+          ? {
+              ...existingProg,
+              ownedEditionIds: existingProg.ownedEditionIds?.filter((id) => id !== editionId),
+              wishlistEditionIds: existingProg.wishlistEditionIds?.filter((id) => id !== editionId),
+            }
+          : existingProg;
+
+        didHide = true;
+        let nextState: CueStoreState = {
+          ...prev,
+          readItems: {
+            ...prev.readItems,
+            [readId]: {
+              ...item,
+              dismissedEditionIds: nextDismissed,
+              editions: nextEditions,
+            },
+          },
+          ...(nextProg ? { readProgress: { ...prev.readProgress, [readId]: nextProg } } : {}),
+        };
+
+        if (nextProg?.editionId === editionId) {
+          const fallbackTotal = Math.max(1, item.baseTotalUnits ?? item.totalUnits);
+          nextState = applyEditionSwitchState(
+            nextState,
+            readId,
+            'digital',
+            fallbackTotal,
+            '',
+            item.coverUrl,
+            {
+              editionId: undefined,
+              editionTitle: undefined,
+              editionCoverUrl: undefined,
+            }
+          );
+        }
+        return nextState;
+      });
+      if (didHide) showToast('Edition hidden');
+    },
+    [showToast]
   );
 
   const updateReadIssueDetails = useCallback(
@@ -7882,6 +7944,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         setReadEdition,
         selectComicEdition,
         updateReadEditionsCatalog,
+        dismissComicEdition,
         updateReadIssueDetails,
         patchReadIssueMeta,
         updateReadEditionCovers,

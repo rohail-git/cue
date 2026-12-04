@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronLeft, Layers, Loader2, Plus } from 'lucide-react';
+import { Check, ChevronLeft, Layers, Loader2, Plus, X } from 'lucide-react';
 import { MediaImage } from '../components/MediaImage';
 import {
   fetchComicEditionsCatalog,
@@ -28,8 +28,14 @@ const FILTER_FORMAT_ORDER: ComicEditionFormat[] = [
 ];
 
 export function ReadEditionsView({ readId }: { readId: string }) {
-  const { state, goBack, selectComicEdition, updateReadEditionsCatalog, toggleComicEditionOwnership } =
-    useCueStore();
+  const {
+    state,
+    goBack,
+    selectComicEdition,
+    updateReadEditionsCatalog,
+    dismissComicEdition,
+    toggleComicEditionOwnership,
+  } = useCueStore();
   const item = state.readItems[readId];
   const progress = state.readProgress[readId];
 
@@ -54,7 +60,8 @@ export function ReadEditionsView({ readId }: { readId: string }) {
       item.title,
       item.creator,
       item.coverUrl,
-      item.baseTotalUnits ?? item.totalUnits
+      item.baseTotalUnits ?? item.totalUnits,
+      item.year
     )
       .then((catalog) => {
         if (cancelled) return;
@@ -333,6 +340,17 @@ export function ReadEditionsView({ readId }: { readId: string }) {
                       >
                         Want
                       </button>
+                      {ed.format !== 'digital' && !isActive && (
+                        <button
+                          type="button"
+                          onClick={() => dismissComicEdition(item.id, ed.id)}
+                          aria-label={`Hide ${ed.title}`}
+                          title="Hide unrelated edition"
+                          className="w-5 h-5 rounded-full text-ink-faint hover:text-ink hover:bg-white/[0.08] inline-flex items-center justify-center transition-colors"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                   </div>
 

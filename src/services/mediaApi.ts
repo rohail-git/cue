@@ -18,8 +18,11 @@ import type {
 import {
   classifyDetailedComicEdition,
   classifyRawComicEdition,
+  doesEditionBelongToComicRun,
   getComicEditionFormatLabel,
   getKnownComicEditionSpec,
+  isSingleComicIssueTitle,
+  isSpecificComicCreator,
   mergeComicEditionCatalog,
 } from '../utils/editions';
 import {
@@ -3191,12 +3194,14 @@ export interface ComicEditionMetadata {
 /** Fetches per-edition cover URLs and inferred/curated collected issue counts for a comic run. */
 export async function fetchComicEditionMetadata(
   title: string,
-  creator?: string
+  creator?: string,
+  runYear?: number
 ): Promise<ComicEditionMetadata> {
   const cleanTitle = stripEditionAffixes(title);
   const cleanQuery = cleanTitle.replace(/[,/]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const targetKey = canonicalReadWorkKey(cleanTitle);
-  const firstAuthor = creator && creator !== 'Author' ? creator.split(/[&,]/)[0]?.trim() : '';
+  const firstAuthor = isSpecificComicCreator(creator)
+    ? creator!.split(/[&,]/)[0]?.trim() || ''
+    : '';
   const query = firstAuthor ? `${cleanQuery} ${firstAuthor}` : cleanQuery;
   const spec = getKnownComicEditionSpec(cleanTitle);
   const issueCounts: Partial<Record<ComicEditionId, number>> = { ...(spec?.counts || {}) };
@@ -3213,7 +3218,16 @@ export async function fetchComicEditionMetadata(
     const allWorkMatches = (data.docs || []).filter((d) => {
       if (!d.title) return false;
       const fullTitle = combinedOpenLibraryTitle(d);
-      return !hasNonLatinScript(fullTitle) && canonicalReadWorkKey(fullTitle) === targetKey;
+      if (hasNonLatinScript(fullTitle)) return false;
+      return doesEditionBelongToComicRun(
+        {
+          title: fullTitle,
+          subtitle: d.subtitle,
+          authors: d.author_name,
+          year: d.first_publish_year,
+        },
+        { title: cleanTitle, creator, year: runYear }
+      );
     });
     const matching = allWorkMatches.filter((d) => Boolean(d.cover_i));
     if (allWorkMatches.length === 0) return { covers: curatedCovers, issueCounts, variants };
@@ -3273,18 +3287,33 @@ export async function fetchComicEditionMetadata(
             }>;
           };
           for (const e of edData.entries || []) {
+            const edFullTitle = `${e.title || ''} ${e.subtitle || ''}`.trim();
             const yearMatch = (e.publish_date || '').match(/\b(19\d\d|20\d\d)\b/);
             const pubYear = yearMatch ? Number(yearMatch[1]) : undefined;
-            const classified = classifyRawComicEdition(
-              `${e.title || ''} ${e.subtitle || ''}`,
+            const detailed = classifyDetailedComicEdition(
+              edFullTitle,
               e.physical_format,
               pubYear,
               earliestYear,
               true
             );
-            const ed = classified.edition;
+            if (
+              !doesEditionBelongToComicRun(
+                {
+                  title: edFullTitle,
+                  subtitle: e.subtitle,
+                  authors: primary.author_name,
+                  year: pubYear,
+                  format: detailed.format,
+                },
+                { title: cleanTitle, creator, year: runYear }
+              )
+            ) {
+              continue;
+            }
+            const ed = detailed.category;
             if (allowedSet && !allowedSet.has(ed)) continue;
-            recordVariantTag(variants, ed, classified.variantTag);
+            recordVariantTag(variants, ed, detailed.variantTag);
 
             const coverId = e.covers?.find((c) => c > 0);
             if (coverId && !curatedCovers[ed]) {
@@ -3375,17 +3404,36 @@ function buildShortEditionLabel(
   return getComicEditionFormatLabel(format, isDc);
 }
 
-/** Fetches curated + live OpenLibrary / PRH detailed edition records across all matching works of a comic. */
+function inferEditionFallbackIssueCount(
+  format: ComicEditionFormat,
+  fullText: string,
+  defaultUnits: number
+): number {
+  if (
+    (format === 'tpb' || format === 'hardcover') &&
+    /\b(?:vol(?:ume)?\.?|book)\s*\d+\b/i.test(fullText)
+  ) {
+    return Math.min(defaultUnits, 6);
+  }
+  if (format === 'omnibus') {
+    return Math.min(Math.max(defaultUnits, 12), 30);
+  }
+  return defaultUnits;
+}
+
+/** Fetches curated + live OpenLibrary / PRH detailed edition records strictly scoped to the parent comic run. */
 export async function fetchComicEditionsCatalog(
   title: string,
   creator?: string,
   baseCover?: string,
-  baseTotalUnits?: number
+  baseTotalUnits?: number,
+  runYear?: number
 ): Promise<ComicEditionRecord[]> {
   const cleanTitle = stripEditionAffixes(title);
   const cleanQuery = cleanTitle.replace(/[,/]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const targetKey = canonicalReadWorkKey(cleanTitle);
-  const firstAuthor = creator && creator !== 'Author' ? creator.split(/[&,]/)[0]?.trim() : '';
+  const firstAuthor = isSpecificComicCreator(creator)
+    ? creator!.split(/[&,]/)[0]?.trim() || ''
+    : '';
   const mainQ = firstAuthor ? `${cleanQuery} ${firstAuthor}` : cleanQuery;
   const spec = getKnownComicEditionSpec(cleanTitle);
   const curated = spec?.editions ? [...spec.editions] : [];
@@ -3396,6 +3444,7 @@ export async function fetchComicEditionsCatalog(
     hayDc.includes('superman') ||
     hayDc.includes('batman') ||
     hayDc.includes('flash') ||
+    hayDc.includes('green lantern') ||
     hayDc.includes('watchmen') ||
     hayDc.includes('wonder woman') ||
     hayDc.includes('jeph loeb') ||
@@ -3414,7 +3463,7 @@ export async function fetchComicEditionsCatalog(
         `https://openlibrary.org/search.json?q=${encodeURIComponent(`${cleanQuery} compact`)}&language=eng&limit=8&fields=${fields}`
       ),
       fetch(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQuery)}&media=ebook&limit=12`
+        `https://itunes.apple.com/search?term=${encodeURIComponent(mainQ)}&media=ebook&limit=15`
       ),
     ]);
 
@@ -3435,9 +3484,12 @@ export async function fetchComicEditionsCatalog(
           const bTitle = (book.trackName || '').trim();
           const genresAll = [book.primaryGenreName || '', ...(book.genres || [])].join(' ');
           if (!bTitle || !/comic|graphic novel/i.test(genresAll)) continue;
-          const baseKey = canonicalReadWorkKey(bTitle);
-          if (baseKey !== targetKey && !normalizeTitleKey(bTitle).includes(targetKey)) continue;
-          if (!/\b(vol\.?|volume|omnibus|compact|deluxe|absolute|tpb|hardcover|book\s+\d+)\b/i.test(bTitle)) {
+          if (isSingleComicIssueTitle(bTitle)) continue;
+          if (
+            !/\b(vol\.?|volume|omnibus|compact|deluxe|tpb|hardcover|book\s+\d+|compendium|absolute\s+edition)\b/i.test(
+              bTitle
+            )
+          ) {
             continue;
           }
           const pubYear = book.releaseDate ? Number(book.releaseDate.slice(0, 4)) : undefined;
@@ -3448,6 +3500,19 @@ export async function fetchComicEditionsCatalog(
             pubYear || 2020,
             isDc
           );
+          if (
+            !doesEditionBelongToComicRun(
+              {
+                title: bTitle,
+                authors: book.artistName ? [book.artistName] : undefined,
+                year: pubYear,
+                format: classified.format,
+              },
+              { title: cleanTitle, creator, year: runYear }
+            )
+          ) {
+            continue;
+          }
           const coverUrl = book.artworkUrl100 ? upscaleAppleArtwork(book.artworkUrl100) : undefined;
           liveRecords.push({
             id: `itunes-tpb-${book.trackId || bTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
@@ -3456,7 +3521,8 @@ export async function fetchComicEditionsCatalog(
             title: formatDisplayTitle(bTitle),
             shortLabel: buildShortEditionLabel(classified.format, bTitle, undefined, isDc),
             subtitle: book.artistName || undefined,
-            issueCount: classified.format === 'omnibus' ? 30 : 6,
+            creators: book.artistName || undefined,
+            issueCount: inferEditionFallbackIssueCount(classified.format, bTitle, defaultUnits),
             coverUrl,
             year: pubYear,
             source: 'openlibrary',
@@ -3475,7 +3541,7 @@ export async function fetchComicEditionsCatalog(
       }
     }
 
-    // Deduplicate docs across parallel searches while keeping works without cover_i
+    // Deduplicate docs across parallel searches while enforcing strict run-scoped guardrails
     const uniqueDocMap = new Map<string, OpenLibraryDoc>();
     for (const d of rawDocs) {
       if (!d.title) continue;
@@ -3491,11 +3557,19 @@ export async function fetchComicEditionsCatalog(
       ) {
         continue;
       }
-      const docKey = canonicalReadWorkKey(fullTitle);
-      const normTitle = normalizeTitleKey(fullTitle);
-      const matchesWork =
-        docKey === targetKey || (targetKey.length >= 4 && normTitle.startsWith(`${targetKey} `));
-      if (!matchesWork) continue;
+      if (
+        !doesEditionBelongToComicRun(
+          {
+            title: fullTitle,
+            subtitle: d.subtitle,
+            authors: d.author_name,
+            year: d.first_publish_year,
+          },
+          { title: cleanTitle, creator, year: runYear }
+        )
+      ) {
+        continue;
+      }
 
       const dedupeKey = `${d.key}::${d.title.toLowerCase()}::${(d.subtitle || '').toLowerCase()}`;
       if (!uniqueDocMap.has(dedupeKey)) {
@@ -3511,7 +3585,7 @@ export async function fetchComicEditionsCatalog(
       const earliestYear = years.length > 0 ? Math.min(...years) : 2020;
 
       // Prioritize canonical early work, recent >=2024 printings, and explicit special formats (<=4 works)
-      const workMap = new Map<string, { workKey: string; score: number }>();
+      const workMap = new Map<string, { workKey: string; score: number; authors: string[] }>();
       for (const d of matchingDocs) {
         if (!d.key?.startsWith('/works/')) continue;
         const text = `${d.title} ${d.subtitle || ''}`.toLowerCase();
@@ -3521,21 +3595,34 @@ export async function fetchComicEditionsCatalog(
         if (!/\b(vol\.?|volume|absolute|deluxe|omnibus|compact)\b/.test(text)) score += 20;
         if (!d.cover_i && d.isbn?.some((i) => i.length === 13)) score += 15;
         const prev = workMap.get(d.key);
-        if (!prev || score > prev.score) workMap.set(d.key, { workKey: d.key, score });
+        if (!prev || score > prev.score) {
+          workMap.set(d.key, {
+            workKey: d.key,
+            score,
+            authors: d.author_name || [],
+          });
+        }
       }
 
       const selectedWorks = Array.from(workMap.values())
         .sort((a, b) => b.score - a.score)
-        .slice(0, 4)
-        .map((w) => w.workKey);
+        .slice(0, 4);
 
       const workEditionsRes = await Promise.allSettled(
-        selectedWorks.map((wk) => fetch(`https://openlibrary.org${wk}/editions.json?limit=25`))
+        selectedWorks.map((w) =>
+          fetch(`https://openlibrary.org${w.workKey}/editions.json?limit=25`).then(
+            async (res) => ({
+              res,
+              authors: w.authors,
+            })
+          )
+        )
       );
 
       for (const r of workEditionsRes) {
-        if (r.status !== 'fulfilled' || !r.value.ok) continue;
-        const edData = (await r.value.json()) as {
+        if (r.status !== 'fulfilled' || !r.value.res.ok) continue;
+        const parentAuthors = r.value.authors;
+        const edData = (await r.value.res.json()) as {
           entries?: Array<{
             key?: string;
             title?: string;
@@ -3585,10 +3672,26 @@ export async function fetchComicEditionsCatalog(
             };
           }
 
+          if (
+            !doesEditionBelongToComicRun(
+              {
+                title: fullText,
+                subtitle: sub,
+                authors: parentAuthors,
+                year: pubYear,
+                format: classified.format,
+              },
+              { title: cleanTitle, creator, year: runYear }
+            )
+          ) {
+            continue;
+          }
+
           const descText =
             typeof e.description === 'string' ? e.description : e.description?.value || '';
           const inferredCount =
-            parseCollectedIssueCount(`${sub || ''} ${descText}`, e.number_of_pages) ?? defaultUnits;
+            parseCollectedIssueCount(`${sub || ''} ${descText}`, e.number_of_pages) ??
+            inferEditionFallbackIssueCount(classified.format, fullText, defaultUnits);
           const coverId = e.covers?.find((c) => c > 0);
           const coverUrl = resolveOpenLibraryCoverFromIsbn(
             isbn13 ? [isbn13] : undefined,
@@ -3616,6 +3719,7 @@ export async function fetchComicEditionsCatalog(
             coverUrl,
             year: pubYear,
             publisher: e.publishers?.[0],
+            creators: parentAuthors.length > 0 ? parentAuthors.join(', ') : undefined,
             isbn: isbn13,
             pageCount: e.number_of_pages,
             source: 'openlibrary',
@@ -3648,7 +3752,8 @@ export async function fetchComicEditionsCatalog(
           classified = { format: 'compact', category: 'compact', variantTag: 'DC Compact' };
         }
         const inferredCount =
-          parseCollectedIssueCount(sub, d.number_of_pages_median) ?? defaultUnits;
+          parseCollectedIssueCount(sub, d.number_of_pages_median) ??
+          inferEditionFallbackIssueCount(classified.format, fullText, defaultUnits);
         const coverUrl = resolveOpenLibraryCoverFromIsbn(d.isbn, d.cover_i);
         const cleanDocId = `${d.key.replace('/works/', 'ol-work-')}-${classified.format}-${isbn13 || d.first_publish_year || 'x'}`;
 
@@ -3663,6 +3768,7 @@ export async function fetchComicEditionsCatalog(
           coverUrl,
           year: d.first_publish_year,
           publisher: d.publisher?.[0],
+          creators: d.author_name?.length ? d.author_name.join(', ') : undefined,
           isbn: isbn13,
           pageCount: d.number_of_pages_median,
           source: 'openlibrary',

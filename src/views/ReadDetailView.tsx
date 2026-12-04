@@ -216,7 +216,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
     if (uniqueCoverCount > 1 && !needsCounts && !needsTitleFix && !missingCuratedCover) return;
 
     let cancelled = false;
-    fetchComicEditionMetadata(item.title, item.creator).then(({ covers, issueCounts, variants }) => {
+    fetchComicEditionMetadata(item.title, item.creator, item.year).then(({ covers, issueCounts, variants }) => {
       if (cancelled) return;
       fetchedCoversRef.current.add(item.id);
       if (

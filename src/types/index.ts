@@ -23,6 +23,7 @@ export interface ComicEditionRecord {
   coverUrl?: string;
   year?: number;
   publisher?: string;
+  creators?: string;
   isbn?: string;
   pageCount?: number;
   source?: 'curated' | 'openlibrary' | 'custom';
@@ -190,6 +191,7 @@ export interface ReadItem {
   editionIssueCounts?: Partial<Record<ComicEditionId, number>>;
   editionVariants?: Partial<Record<GeneralizedComicEditionId, string[]>>;
   editions?: ComicEditionRecord[];
+  dismissedEditionIds?: string[];
   issueDetails?: Record<number, ComicIssueMeta>;
   issueDetailsKey?: string;
   baseTotalUnits?: number;

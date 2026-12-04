@@ -83,6 +83,37 @@ export function getComicEditionFormatLabel(format: ComicEditionFormat, isDc = fa
   }
 }
 
+/** Detects single-issue titles (e.g. "Absolute Green Lantern (2025-) #20" or "Green Lantern #1"). */
+export function isSingleComicIssueTitle(rawTitle: string): boolean {
+  const title = rawTitle.trim();
+  if (!title) return false;
+  if (
+    /\b(vol\.?|volume|omnibus|compendium|deluxe|compact|hardcover|tpb|trade paperback|book\s+\d+|collects|collected|box\s+set|complete\s+collection)\b/i.test(
+      title
+    )
+  ) {
+    return false;
+  }
+  return /(?:\(\d{4}[-–]?\d*\)|\bissue)\s*#?\d+\b|(?:^|[\s:])#\d+(?:\s*[-–—]\s*#?\d+)?(?:\s*\(|$|\s*:)/i.test(
+    title
+  );
+}
+
+/** Detects DC's ongoing "Absolute Universe" comic line so it isn't misclassified as an Absolute Edition slipcase. */
+export function isAbsoluteUniverseSeriesTitle(rawTitle: string, physicalFormat?: string): boolean {
+  const titleLower = rawTitle.trim().toLowerCase();
+  const hay = `${titleLower} ${(physicalFormat || '').toLowerCase()}`;
+  if (/\babsolute\s+edition\b|\bslipcase\b/i.test(hay)) return false;
+  if (!/^absolute\s+(?:batman|superman|wonder\s+woman|green\s+lantern|(?:the\s+)?flash|martian\s+manhunter|aquaman|catwoman|green\s+arrow|evil)\b/i.test(titleLower)) {
+    return false;
+  }
+  if (/\b(?:vol\.?|volume|book)\s*\d+\b/i.test(titleLower)) return true;
+  if (isSingleComicIssueTitle(rawTitle)) return true;
+  if (/\b(paperback|softcover|tpb|trade\s+paperback)\b/i.test(hay)) return true;
+  if (/^absolute\s+(?:green\s+lantern|martian\s+manhunter)\b/i.test(titleLower)) return true;
+  return false;
+}
+
 /** Classifies any raw comic printing/binding string into a specific format, generalized category, and variant tag. */
 export function classifyDetailedComicEdition(
   rawTitle: string,
@@ -95,6 +126,10 @@ export function classifyDetailedComicEdition(
   const fmtLower = (physicalFormat || '').toLowerCase();
   const hay = `${titleLower} ${fmtLower}`.trim();
 
+  if (isSingleComicIssueTitle(rawTitle)) {
+    return { format: 'digital', category: 'digital', variantTag: 'Single Issues' };
+  }
+
   if (/\bcompact\b|\bdigest\b|premier collection/.test(hay)) {
     return {
       format: 'compact',
@@ -103,7 +138,7 @@ export function classifyDetailedComicEdition(
     };
   }
 
-  if (/\babsolute\b/.test(hay)) {
+  if (/\babsolute\b/.test(hay) && !isAbsoluteUniverseSeriesTitle(rawTitle, physicalFormat)) {
     return { format: 'absolute', category: 'hardcover', variantTag: 'Absolute HC' };
   }
   if (/\bomnibus\b/.test(hay)) {
@@ -1399,12 +1434,220 @@ export function mergeComicEditionCatalog(
   return sortComicEditionRecords(result);
 }
 
+const PUBLISHER_AND_NOISE_CREATOR_RE =
+  /^(?:dc|dc\s+comics|dc\s+compact|marvel|marvel\s+comics|image|image\s+comics|dark\s+horse|dark\s+horse\s+comics|idw|idw\s+publishing|boom|boom!\s+studios|vertigo|black\s+label|author|unknown|various|staff)$/i;
+
+function normalizeSeriesKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\(\s*(?:19|20)\d{2}(?:\s*[-–—]\s*(?:(?:19|20)\d{2})?)?\s*\)/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function seriesKeysMatch(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (a === `the ${b}` || b === `the ${a}`) return true;
+  return false;
+}
+
+export function isSpecificComicCreator(creator?: string): boolean {
+  const clean = (creator || '').trim();
+  if (!clean) return false;
+  return !PUBLISHER_AND_NOISE_CREATOR_RE.test(clean);
+}
+
+export function extractComicCreatorLastNames(text?: string): string[] {
+  const raw = (text || '').trim();
+  if (!raw || !isSpecificComicCreator(raw)) return [];
+  const parts = raw
+    .replace(/\([^)]*\)/g, ' ')
+    .split(/\s*(?:,|&|\/|\band\b|\bwith\b)\s*/i)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 2 && !PUBLISHER_AND_NOISE_CREATOR_RE.test(p));
+
+  const out = new Set<string>();
+  for (const part of parts) {
+    const words = part
+      .toLowerCase()
+      .replace(/[^a-z\s'-]/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !/^(?:jr|sr|ii|iii|iv|by|the|and|with)$/.test(w));
+    if (words.length > 0) {
+      out.add(words[words.length - 1]);
+    }
+  }
+  return Array.from(out);
+}
+
+const EDITION_BOUNDARY_RE =
+  /\b(?:vol(?:ume)?\.?\s*\d+|book\s+(?:\d+|one|two|three|four|five|vi+|iv)|tome\s*\d+|omnibus|compendium|deluxe(?:\s+edition)?|dc\s+compact|compact(?:\s+comics|\s+edition)?|dc\s+finest|epic\s+collection|marvel\s+masterworks|masterworks|gallery\s+edition|hardcover|trade\s+paperback|tpb|box\s+set|complete\s+collection|collected\s+edition|anniversary\s+edition|absolute\s+edition)\b/i;
+
+const ALT_UNIVERSE_OR_SPINOFF_TOKENS = [
+  'absolute',
+  'ultimate',
+  'all star',
+  'earth one',
+  'dark knights',
+  'injustice',
+  'dceased',
+  'elseworlds',
+];
+
+const SPINOFF_SUBTITLE_MARKERS =
+  /\b(?:corps|earth\s+one|hal\s+jordan|kyle\s+rayner|john\s+stewart|new\s+guardians|red\s+lanterns|sinestro|far\s+sector|mosaic|adventures|animated|annual|special|chronicles|showcase|archives|year\s+one|rebirth|blackest\s+night|brightest\s+day|secret\s+origin|emerald\s+twilight|agent\s+orange)\b/i;
+
+export function doesEditionBelongToComicRun(
+  candidate: {
+    title: string;
+    subtitle?: string;
+    authors?: string[];
+    creators?: string;
+    year?: number;
+    source?: string;
+    format?: ComicEditionFormat;
+  },
+  parent: {
+    title: string;
+    creator?: string;
+    year?: number;
+  }
+): boolean {
+  if (candidate.source === 'custom' || candidate.format === 'digital') return true;
+  if (isSingleComicIssueTitle(candidate.title)) return false;
+
+  const parentSurnames = extractComicCreatorLastNames(parent.creator);
+
+  // Extract explicit creator hints from candidate without treating arc subtitles or edition tokens as names
+  const rawTitleBeforeBoundary = candidate.title
+    .split(EDITION_BOUNDARY_RE)[0]
+    ?.trim() || candidate.title;
+  const titleByMatch = rawTitleBeforeBoundary.match(
+    /\bby\s+([A-Z][a-zA-Z.'-]+(?:\s+(?:&|and|[A-Z][a-zA-Z.'-]+)){0,4})/
+  );
+  const explicitCreatorParts = [
+    ...(candidate.authors || []),
+    ...(candidate.creators ? [candidate.creators] : []),
+    ...(titleByMatch ? [titleByMatch[1]] : []),
+  ]
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const candSurnames = extractComicCreatorLastNames(explicitCreatorParts.join(', '));
+  const hasCreatorOverlap =
+    parentSurnames.length > 0 && candSurnames.some((s) => parentSurnames.includes(s));
+
+  if (parentSurnames.length > 0 && candSurnames.length > 0 && !hasCreatorOverlap) {
+    return false;
+  }
+
+  // Run-era publication year gate: collected editions cannot predate the series start year
+  if (
+    typeof parent.year === 'number' &&
+    parent.year >= 1938 &&
+    typeof candidate.year === 'number' &&
+    candidate.year >= 1938
+  ) {
+    if (candidate.year < parent.year - 1) return false;
+    if (candidate.year === parent.year - 1 && parentSurnames.length > 0 && !hasCreatorOverlap) {
+      return false;
+    }
+  }
+
+  const cleanParentTitle = parent.title
+    .replace(/\(\s*(?:19|20)\d{2}(?:\s*[-–—]\s*(?:(?:19|20)\d{2})?)?\s*\)/g, ' ')
+    .replace(/\s*[-–—:]\s*(?:19|20)\d{2}\s*$/g, ' ')
+    .trim();
+  const targetNorm = normalizeSeriesKey(cleanParentTitle);
+  if (!targetNorm) return true;
+
+  const strippedCandTitle = candidate.title
+    .replace(/\(\s*(?:19|20)\d{2}(?:\s*[-–—]\s*(?:(?:19|20)\d{2})?)?\s*\)/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const normFullCand = normalizeSeriesKey(strippedCandTitle);
+  if (!normFullCand) return false;
+
+  // Guard alternate-universe / spin-off prefixes unless the parent run shares them
+  for (const kw of ALT_UNIVERSE_OR_SPINOFF_TOKENS) {
+    if (normFullCand.includes(kw) && !targetNorm.includes(kw)) {
+      const isGenuineAbsoluteSlipcase =
+        kw === 'absolute' &&
+        /^absolute\s+/i.test(strippedCandTitle) &&
+        !isAbsoluteUniverseSeriesTitle(candidate.title) &&
+        !/\b(?:vol(?:ume)?\.?|book)\s*\d+\b/i.test(strippedCandTitle);
+      if (!isGenuineAbsoluteSlipcase) return false;
+    }
+  }
+
+  const boundaryMatch = strippedCandTitle.match(EDITION_BOUNDARY_RE);
+  if (boundaryMatch && boundaryMatch.index !== undefined) {
+    const rawPrefix = strippedCandTitle
+      .slice(0, boundaryMatch.index)
+      .replace(/[:\-–—,]+$/g, '')
+      .replace(/\s+by\s+[a-z][a-z\s.&'-]{2,}$/i, '')
+      .trim();
+    const prefixNorm = normalizeSeriesKey(rawPrefix);
+
+    if (!prefixNorm) {
+      // Title opened with an edition wrapper (e.g., "DC Compact Comics: Watchmen")
+      const remainder = strippedCandTitle
+        .slice(boundaryMatch.index + boundaryMatch[0].length)
+        .replace(/^[:\-–—,\s]+/, '')
+        .trim();
+      const remNorm = normalizeSeriesKey(remainder);
+      return (
+        seriesKeysMatch(remNorm, targetNorm) ||
+        remNorm.startsWith(`${targetNorm} `)
+      );
+    }
+
+    return seriesKeysMatch(prefixNorm, targetNorm);
+  }
+
+  // Handle genuine "Absolute <Target>" slipcases cleanly when parent is "<Target>"
+  if (/^absolute\s+/i.test(strippedCandTitle) && !isAbsoluteUniverseSeriesTitle(candidate.title)) {
+    const withoutAbs = normalizeSeriesKey(strippedCandTitle.replace(/^absolute\s+/i, ''));
+    if (
+      !targetNorm.includes('absolute') &&
+      (seriesKeysMatch(withoutAbs, targetNorm) || withoutAbs.startsWith(`${targetNorm} `))
+    ) {
+      return true;
+    }
+  }
+
+  if (seriesKeysMatch(normFullCand, targetNorm)) return true;
+
+  // Standalone arc trade (e.g. "Green Lantern: Back in Action") without Vol. N token:
+  // allow only if formatted as "<Target>: <Arc>" and <Arc> is not a known spin-off/other-era series
+  const escapedTarget = cleanParentTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const arcSplit = strippedCandTitle.match(
+    new RegExp(`^(?:the\\s+)?${escapedTarget}\\s*(?::|—| - )\\s*(.+)$`, 'i')
+  );
+  if (arcSplit && arcSplit[1]) {
+    const afterSep = arcSplit[1].trim();
+    const firstSeg = afterSep.split(/\s*(?::|—| - )\s*/)[0] || afterSep;
+    const normSub = normalizeSeriesKey(firstSeg);
+    if (SPINOFF_SUBTITLE_MARKERS.test(normSub) && !SPINOFF_SUBTITLE_MARKERS.test(targetNorm)) {
+      return false;
+    }
+    return true;
+  }
+
+  return false;
+}
+
 /** Returns curated or baseline ComicEditionRecord options immediately before live discovery completes. */
 export function getCuratedComicEditionRecords(
   item: Pick<
     ReadItem,
     | 'title'
     | 'creator'
+    | 'year'
     | 'genres'
     | 'coverUrl'
     | 'totalUnits'
@@ -1412,13 +1655,27 @@ export function getCuratedComicEditionRecords(
     | 'editionCovers'
     | 'editionIssueCounts'
     | 'editions'
+    | 'dismissedEditionIds'
   >
 ): ComicEditionRecord[] {
   const spec = getKnownComicEditionSpec(item.title);
   const curated = spec?.editions ? [...spec.editions] : [];
-  const saved = item.editions ? [...item.editions] : [];
+  const dismissedSet = new Set(item.dismissedEditionIds || []);
+  const saved = (item.editions || []).filter((ed) => {
+    if (dismissedSet.has(ed.id)) return false;
+    if (ed.source === 'custom' || ed.format === 'digital') return true;
+    if (curated.some((c) => c.id === ed.id)) return true;
+    return doesEditionBelongToComicRun(ed, {
+      title: item.title,
+      creator: item.creator,
+      year: item.year,
+    });
+  });
 
-  let merged = mergeComicEditionCatalog(curated, saved);
+  let merged = mergeComicEditionCatalog(
+    curated.filter((c) => !dismissedSet.has(c.id)),
+    saved
+  );
 
   if (merged.length === 0) {
     const fallbackOpts = getAvailableComicEditions(item);
