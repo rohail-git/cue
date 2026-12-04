@@ -6171,6 +6171,10 @@ export function hydrateLiveReadItem(item: LiveSearchResult): ReadItem {
     comicSeriesWiki: item.comicSeriesWiki,
     comicSeriesVolTitle: item.comicSeriesVolTitle,
     ...(item.isbn ? { isbn: item.isbn } : {}),
+    ...(item.source === 'anilist' && Number(item.externalId) ? { anilistId: Number(item.externalId) } : {}),
+    ...(item.source === 'openlibrary' && typeof item.externalId === 'string'
+      ? { openLibraryKey: item.externalId }
+      : {}),
   };
 }
 
@@ -6249,6 +6253,302 @@ export async function resolveImdbIdsBatch(
   }
 }
 
+export interface TmdbFindMovieMatch {
+  kind: 'movie';
+  tmdbId: number;
+  title: string;
+  year?: number;
+  posterUrl?: string;
+  backdropUrl?: string;
+  overview?: string;
+  rating?: number;
+}
+
+export interface TmdbFindShowMatch {
+  kind: 'show';
+  tmdbId: number;
+  title: string;
+  year?: number;
+  posterUrl?: string;
+  backdropUrl?: string;
+  overview?: string;
+  rating?: number;
+  isAnime?: boolean;
+}
+
+export interface TmdbFindEpisodeMatch {
+  kind: 'episode';
+  showTmdbId: number;
+  seasonNumber: number;
+  episodeNumber: number;
+  episodeTitle?: string;
+  airDate?: string;
+}
+
+export type TmdbFindMatch = TmdbFindMovieMatch | TmdbFindShowMatch | TmdbFindEpisodeMatch;
+
+/** Resolves IMDb tt... IDs to canonical TMDB IDs (and parent show/season/episode for TV episodes). */
+export async function findTmdbByImdbIds(
+  imdbIds: string[],
+  tmdbApiKey?: string
+): Promise<Record<string, TmdbFindMatch | null>> {
+  const clean = Array.from(
+    new Set(
+      imdbIds
+        .map((id) => id.trim().toLowerCase())
+        .filter((id) => /^tt\d{5,12}$/.test(id))
+    )
+  );
+  if (clean.length === 0) return {};
+
+  const out: Record<string, TmdbFindMatch | null> = {};
+  const cleanKey = tmdbApiKey?.trim();
+
+  for (let i = 0; i < clean.length; i += 20) {
+    const chunk = clean.slice(i, i + 20);
+    if (cleanKey && cleanKey.length > 8) {
+      const settled = await Promise.all(
+        chunk.map(async (imdbId) => {
+          try {
+            const res = await fetch(
+              `https://api.themoviedb.org/3/find/${encodeURIComponent(imdbId)}?api_key=${encodeURIComponent(
+                cleanKey
+              )}&external_source=imdb_id&language=en-US`,
+              { signal: AbortSignal.timeout(7000) }
+            );
+            if (!res.ok) return [imdbId, null] as const;
+            const d = (await res.json()) as {
+              movie_results?: Array<{
+                id?: number;
+                title?: string;
+                release_date?: string;
+                poster_path?: string;
+                backdrop_path?: string;
+                overview?: string;
+                vote_average?: number;
+              }>;
+              tv_results?: Array<{
+                id?: number;
+                name?: string;
+                first_air_date?: string;
+                poster_path?: string;
+                backdrop_path?: string;
+                overview?: string;
+                vote_average?: number;
+                genre_ids?: number[];
+                original_language?: string;
+                origin_country?: string[];
+              }>;
+              tv_episode_results?: Array<{
+                show_id?: number;
+                season_number?: number;
+                episode_number?: number;
+                name?: string;
+                air_date?: string;
+              }>;
+            };
+            const m = d.movie_results?.[0];
+            if (m?.id) {
+              return [
+                imdbId,
+                {
+                  kind: 'movie' as const,
+                  tmdbId: m.id,
+                  title: m.title || '',
+                  year: m.release_date ? Number(m.release_date.slice(0, 4)) || undefined : undefined,
+                  posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : undefined,
+                  backdropUrl: m.backdrop_path
+                    ? `https://image.tmdb.org/t/p/w1280${m.backdrop_path}`
+                    : undefined,
+                  overview: m.overview || undefined,
+                  rating: typeof m.vote_average === 'number' && m.vote_average > 0 ? Number(m.vote_average.toFixed(1)) : undefined,
+                },
+              ] as const;
+            }
+            const tv = d.tv_results?.[0];
+            if (tv?.id) {
+              const genres = Array.isArray(tv.genre_ids) ? tv.genre_ids : [];
+              const isJa = tv.original_language === 'ja' || tv.origin_country?.includes('JP');
+              return [
+                imdbId,
+                {
+                  kind: 'show' as const,
+                  tmdbId: tv.id,
+                  title: tv.name || '',
+                  year: tv.first_air_date ? Number(tv.first_air_date.slice(0, 4)) || undefined : undefined,
+                  posterUrl: tv.poster_path ? `https://image.tmdb.org/t/p/w500${tv.poster_path}` : undefined,
+                  backdropUrl: tv.backdrop_path
+                    ? `https://image.tmdb.org/t/p/w1280${tv.backdrop_path}`
+                    : undefined,
+                  overview: tv.overview || undefined,
+                  rating: typeof tv.vote_average === 'number' && tv.vote_average > 0 ? Number(tv.vote_average.toFixed(1)) : undefined,
+                  isAnime: genres.includes(16) && Boolean(isJa),
+                },
+              ] as const;
+            }
+            const ep = d.tv_episode_results?.[0];
+            if (ep?.show_id && ep?.season_number && ep?.episode_number) {
+              return [
+                imdbId,
+                {
+                  kind: 'episode' as const,
+                  showTmdbId: ep.show_id,
+                  seasonNumber: ep.season_number,
+                  episodeNumber: ep.episode_number,
+                  episodeTitle: ep.name || undefined,
+                  airDate: ep.air_date || undefined,
+                },
+              ] as const;
+            }
+            return [imdbId, null] as const;
+          } catch {
+            return [imdbId, null] as const;
+          }
+        })
+      );
+      for (const [id, match] of settled) out[id] = match;
+      continue;
+    }
+
+    try {
+      const res = await fetch(
+        `/api/tmdb?action=find&imdb_ids=${encodeURIComponent(chunk.join(','))}`,
+        { signal: AbortSignal.timeout(14000) }
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        configured?: boolean;
+        results?: Record<string, TmdbFindMatch | null>;
+      };
+      if (json.configured && json.results) {
+        Object.assign(out, json.results);
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+  return out;
+}
+
+export interface AniListMalResolvedMedia {
+  anilistId: number;
+  malId: number;
+  title: string;
+  romajiTitle?: string;
+  year?: number;
+  chapters?: number;
+  volumes?: number;
+  episodes?: number;
+  genres: string[];
+  rating?: number;
+  posterUrl?: string;
+  backdropUrl?: string;
+  overview?: string;
+  status?: 'ongoing' | 'completed' | 'hiatus';
+  format?: string;
+}
+
+/** Batch-resolves MyAnimeList IDs (up to 50 per request) via AniList GraphQL idMal_in. */
+export async function resolveMalIdsBatch(
+  malIds: number[],
+  type: 'ANIME' | 'MANGA'
+): Promise<Record<number, AniListMalResolvedMedia>> {
+  const unique = Array.from(new Set(malIds.filter((n) => Number.isInteger(n) && n > 0)));
+  const out: Record<number, AniListMalResolvedMedia> = {};
+  if (unique.length === 0) return out;
+
+  const query = `query ($ids: [Int], $type: MediaType) {
+    Page(perPage: 50) {
+      media(idMal_in: $ids, type: $type) {
+        id
+        idMal
+        title { english romaji }
+        startDate { year }
+        chapters
+        volumes
+        episodes
+        genres
+        averageScore
+        coverImage { extraLarge large }
+        bannerImage
+        description(asHtml: false)
+        format
+        status
+      }
+    }
+  }`;
+
+  for (let i = 0; i < unique.length; i += 50) {
+    const chunk = unique.slice(i, i + 50);
+    try {
+      const res = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({ query, variables: { ids: chunk, type } }),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        data?: {
+          Page?: {
+            media?: Array<{
+              id?: number;
+              idMal?: number;
+              title?: { english?: string; romaji?: string };
+              startDate?: { year?: number };
+              chapters?: number;
+              volumes?: number;
+              episodes?: number;
+              genres?: string[];
+              averageScore?: number;
+              coverImage?: { extraLarge?: string; large?: string };
+              bannerImage?: string;
+              description?: string;
+              format?: string;
+              status?: string;
+            }>;
+          };
+        };
+      };
+      for (const m of json.data?.Page?.media || []) {
+        if (!m.id || !m.idMal) continue;
+        const pubStatus: AniListMalResolvedMedia['status'] =
+          m.status === 'FINISHED'
+            ? 'completed'
+            : m.status === 'HIATUS'
+              ? 'hiatus'
+              : m.status === 'RELEASING'
+                ? 'ongoing'
+                : undefined;
+        out[m.idMal] = {
+          anilistId: m.id,
+          malId: m.idMal,
+          title: (m.title?.english || m.title?.romaji || `MAL #${m.idMal}`).trim(),
+          romajiTitle: m.title?.romaji || undefined,
+          year: m.startDate?.year || undefined,
+          chapters: typeof m.chapters === 'number' && m.chapters > 0 ? m.chapters : undefined,
+          volumes: typeof m.volumes === 'number' && m.volumes > 0 ? m.volumes : undefined,
+          episodes: typeof m.episodes === 'number' && m.episodes > 0 ? m.episodes : undefined,
+          genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+          rating: typeof m.averageScore === 'number' && m.averageScore > 0 ? Number((m.averageScore / 10).toFixed(1)) : undefined,
+          posterUrl: m.coverImage?.extraLarge || m.coverImage?.large || undefined,
+          backdropUrl: m.bannerImage || m.coverImage?.extraLarge || m.coverImage?.large || undefined,
+          overview: m.description ? stripHtml(m.description) : undefined,
+          status: pubStatus,
+          format: m.format || undefined,
+        };
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  return out;
+}
+
 /** Resolves an imported CSV/JSON row into a hydrated Show/Movie/ReadItem/GameItem, falling back safely offline or on mismatch. */
 export async function enrichImportCandidate(
   candidate: ImportCandidate,
@@ -6282,6 +6582,88 @@ export async function enrichImportCandidate(
 
   try {
     if (candidate.kind === 'show') {
+      if (candidate.tmdbId) {
+        const directShow = await hydrateLiveShow(
+          {
+            domain: 'watch',
+            kind: 'show',
+            id: `tmdb-tv-${candidate.tmdbId}`,
+            source: 'tmdb',
+            externalId: candidate.tmdbId,
+            title: candidate.title,
+            year: candidate.year,
+            mediaType: candidate.mediaType === 'anime' ? 'anime' : 'tv',
+            genres: candidate.genres,
+            rating: candidate.communityRating || 8.0,
+            posterUrl: candidate.posterUrl || '',
+            backdropUrl: candidate.posterUrl || '',
+            overview: candidate.overview || '',
+          },
+          tmdbApiKey
+        );
+        const finalMediaType: 'tv' | 'anime' =
+          directShow.mediaType === 'anime' || candidate.mediaType === 'anime' ? 'anime' : 'tv';
+        return {
+          candidate: { ...candidate, mediaType: finalMediaType },
+          selected: !candidate.existingId,
+          show: {
+            ...directShow,
+            mediaType: finalMediaType,
+            imdbId: candidate.imdbId,
+            tvdbId: candidate.tvdbId,
+            malId: candidate.malId,
+            anilistId: candidate.anilistId,
+            genres: syncAnimeGenre(
+              directShow.genres.length > 0 ? directShow.genres : candidate.genres,
+              finalMediaType === 'anime'
+            ),
+          },
+        };
+      }
+
+      if (candidate.imdbId || (candidate.externalConst && /^tt\d{5,12}$/i.test(candidate.externalConst))) {
+        const imdb = (candidate.imdbId || candidate.externalConst || '').toLowerCase();
+        const foundMap = await findTmdbByImdbIds([imdb], tmdbApiKey);
+        const match = foundMap[imdb];
+        if (match && match.kind === 'show') {
+          const directShow = await hydrateLiveShow(
+            {
+              domain: 'watch',
+              kind: 'show',
+              id: `tmdb-tv-${match.tmdbId}`,
+              source: 'tmdb',
+              externalId: match.tmdbId,
+              title: match.title || candidate.title,
+              year: match.year || candidate.year,
+              mediaType: candidate.mediaType === 'anime' || match.isAnime ? 'anime' : 'tv',
+              genres: candidate.genres,
+              rating: match.rating || candidate.communityRating || 8.0,
+              posterUrl: match.posterUrl || candidate.posterUrl || '',
+              backdropUrl: match.backdropUrl || match.posterUrl || candidate.posterUrl || '',
+              overview: match.overview || candidate.overview || '',
+            },
+            tmdbApiKey
+          );
+          const finalMediaType: 'tv' | 'anime' =
+            directShow.mediaType === 'anime' || candidate.mediaType === 'anime' || match.isAnime
+              ? 'anime'
+              : 'tv';
+          return {
+            candidate: { ...candidate, mediaType: finalMediaType },
+            selected: !candidate.existingId,
+            show: {
+              ...directShow,
+              mediaType: finalMediaType,
+              imdbId: imdb,
+              genres: syncAnimeGenre(
+                directShow.genres.length > 0 ? directShow.genres : candidate.genres,
+                finalMediaType === 'anime'
+              ),
+            },
+          };
+        }
+      }
+
       if (
         !tmdbApiKey &&
         candidate.externalConst &&
@@ -6383,6 +6765,68 @@ export async function enrichImportCandidate(
     }
 
     if (candidate.kind === 'movie') {
+      if (candidate.tmdbId) {
+        const details = await fetchTmdbMovieDetails(candidate.tmdbId, tmdbApiKey);
+        if (details) {
+          const fallbackM = buildFallbackMovie(candidate);
+          return {
+            candidate,
+            selected: !candidate.existingId,
+            movie: {
+              ...fallbackM,
+              id: `tmdb-movie-${candidate.tmdbId}`,
+              tmdbId: candidate.tmdbId,
+              imdbId: candidate.imdbId,
+              importPendingHydration: false,
+              title: details.title || fallbackM.title,
+              year: details.releaseDate ? Number(details.releaseDate.slice(0, 4)) || fallbackM.year : fallbackM.year,
+              posterUrl: details.posterUrl || fallbackM.posterUrl,
+              backdropUrl: details.backdropUrl || details.posterUrl || fallbackM.backdropUrl,
+              overview: details.overview || fallbackM.overview,
+              director: details.director || fallbackM.director,
+              runtime: details.runtime || fallbackM.runtime,
+              genres: details.genres?.length ? details.genres : fallbackM.genres,
+              cast: details.cast || [],
+              trailerUrl: details.trailerUrl,
+              releaseDate: details.releaseDate || fallbackM.releaseDate,
+            },
+          };
+        }
+      }
+
+      if (candidate.imdbId || (candidate.externalConst && /^tt\d{5,12}$/i.test(candidate.externalConst))) {
+        const imdb = (candidate.imdbId || candidate.externalConst || '').toLowerCase();
+        const foundMap = await findTmdbByImdbIds([imdb], tmdbApiKey);
+        const match = foundMap[imdb];
+        if (match && match.kind === 'movie') {
+          const details = await fetchTmdbMovieDetails(match.tmdbId, tmdbApiKey);
+          const fallbackM = buildFallbackMovie(candidate);
+          return {
+            candidate,
+            selected: !candidate.existingId,
+            movie: {
+              ...fallbackM,
+              id: `tmdb-movie-${match.tmdbId}`,
+              tmdbId: match.tmdbId,
+              imdbId: imdb,
+              importPendingHydration: false,
+              title: match.title || details?.title || fallbackM.title,
+              year: match.year || fallbackM.year,
+              posterUrl: details?.posterUrl || match.posterUrl || fallbackM.posterUrl,
+              backdropUrl: details?.backdropUrl || match.backdropUrl || match.posterUrl || fallbackM.backdropUrl,
+              overview: details?.overview || match.overview || fallbackM.overview,
+              director: details?.director || fallbackM.director,
+              runtime: details?.runtime || fallbackM.runtime,
+              genres: details?.genres?.length ? details.genres : fallbackM.genres,
+              cast: details?.cast || [],
+              trailerUrl: details?.trailerUrl,
+              releaseDate: details?.releaseDate || fallbackM.releaseDate,
+              rating: match.rating || fallbackM.rating,
+            },
+          };
+        }
+      }
+
       const hits = await searchLiveMedia(candidate.title, 'movie', tmdbApiKey);
       const best = pickBestMatch(hits, 'movie');
       if (best) {
@@ -6432,7 +6876,39 @@ export async function enrichImportCandidate(
           backdropUrl: liveRead.backdropUrl || candidate.posterUrl || '',
           comicPublisher: liveRead.comicPublisher || fallbackRead.comicPublisher,
           comicKind: isCollectedComicItem(fallbackRead) ? 'collection' : liveRead.comicKind,
+          ...(fallbackRead.isbn && !liveRead.isbn ? { isbn: fallbackRead.isbn } : {}),
+          ...(fallbackRead.malId ? { malId: fallbackRead.malId } : {}),
+          ...(fallbackRead.anilistId && !liveRead.anilistId ? { anilistId: fallbackRead.anilistId } : {}),
+          ...(fallbackRead.importSync ? { importSync: fallbackRead.importSync } : {}),
         };
+      }
+      if (readItem.format === 'manga' && (!best || readItem.totalUnitsSource === 'estimated')) {
+        const [liveChap, vols] = await Promise.all([
+          fetchLiveMangaChapterCount(readItem.title, readItem.year),
+          fetchOfficialMangaVolumes(readItem.title, readItem.year, readItem.totalUnits),
+        ]);
+        if (liveChap?.totalChapters && liveChap.totalChapters > 0) {
+          readItem = {
+            ...readItem,
+            totalUnits: liveChap.totalChapters,
+            totalUnitsSource: 'api',
+            totalUnitsSyncedAt: liveChap.checkedAt || new Date().toISOString(),
+            ...(liveChap.status ? { publicationStatus: liveChap.status } : {}),
+          };
+        }
+        if (vols?.found && vols.volumes.length > 0) {
+          readItem = {
+            ...readItem,
+            mangaVolumes: vols.volumes,
+            mangaVolumesSource: vols.source,
+            mangaVolumesSyncedAt: vols.checkedAt,
+            totalUnits: Math.max(
+              readItem.totalUnits,
+              vols.volumes[vols.volumes.length - 1].endChapter
+            ),
+            totalUnitsSource: 'api',
+          };
+        }
       }
 
       if (readItem.format === 'comic') {
@@ -6499,6 +6975,7 @@ export async function enrichImportCandidate(
         selected: !candidate.existingId,
         game: {
           ...game,
+          ...(candidate.imdbId ? { imdbId: candidate.imdbId } : {}),
           coverUrl: game.coverUrl || candidate.posterUrl || '',
           backdropUrl: game.backdropUrl || candidate.posterUrl || '',
         },
@@ -6633,11 +7110,39 @@ export async function enrichGameStub(
 export async function enrichMovieStub(
   title: string,
   year?: number,
-  tmdbApiKey?: string
+  tmdbApiKey?: string,
+  imdbId?: string
 ): Promise<(Partial<Movie> & { sourceLabel: string }) | null> {
   const clean = title.trim();
-  if (!clean) return null;
+  if (!clean && !imdbId) return null;
   try {
+    if (imdbId && /^tt\d{5,12}$/i.test(imdbId.trim())) {
+      const cleanImdb = imdbId.trim().toLowerCase();
+      const found = await findTmdbByImdbIds([cleanImdb], tmdbApiKey);
+      const match = found[cleanImdb];
+      if (match && match.kind === 'movie') {
+        const details = (await fetchTmdbMovieDetails(match.tmdbId, tmdbApiKey)) || {};
+        return {
+          tmdbId: match.tmdbId,
+          imdbId: cleanImdb,
+          importPendingHydration: false,
+          title: match.title || details.title || clean,
+          year: details.releaseDate ? Number(details.releaseDate.slice(0, 4)) || match.year || year : match.year || year,
+          posterUrl: details.posterUrl || match.posterUrl || '',
+          backdropUrl: details.backdropUrl || match.backdropUrl || match.posterUrl || '',
+          overview: details.overview || match.overview || '',
+          director: details.director,
+          runtime: details.runtime,
+          genres: details.genres?.length ? details.genres : undefined,
+          cast: details.cast,
+          trailerUrl: details.trailerUrl,
+          releaseDate: details.releaseDate,
+          rating: match.rating,
+          sourceLabel: 'TMDB (IMDb)',
+        };
+      }
+    }
+    if (!clean) return null;
     const hits = await searchLiveMedia(clean, 'movie', tmdbApiKey);
     const movies = hits.filter((h) => h.kind === 'movie');
     if (movies.length === 0) return null;
@@ -6654,6 +7159,7 @@ export async function enrichMovieStub(
 
     return {
       ...(best.source === 'tmdb' && Number(best.externalId) ? { tmdbId: Number(best.externalId) } : {}),
+      importPendingHydration: false,
       title: best.title,
       year: details.releaseDate ? Number(details.releaseDate.slice(0, 4)) || best.year : best.year,
       posterUrl: details.posterUrl || best.posterUrl,
@@ -6667,6 +7173,299 @@ export async function enrichMovieStub(
       releaseDate: details.releaseDate,
       rating: best.rating,
       sourceLabel: best.source === 'tmdb' ? 'TMDB' : 'Live Search',
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Just-in-Time & background hydrator for imported Show/Anime stubs using canonical IDs first. */
+export async function hydrateImportedShowStub(
+  show: Show,
+  tmdbApiKey?: string
+): Promise<Show | null> {
+  try {
+    let resolvedTmdbId = show.tmdbId;
+    let resolvedImdbId = show.imdbId;
+    let resolvedAnilistId = show.anilistId;
+    let resolvedTitle = show.title;
+    let resolvedYear = show.year;
+    let resolvedIsAnime = show.mediaType === 'anime';
+    let resolvedPoster = show.posterUrl;
+    let resolvedOverview = show.overview;
+
+    if (!resolvedTmdbId && resolvedImdbId && /^tt\d{5,12}$/i.test(resolvedImdbId)) {
+      const found = await findTmdbByImdbIds([resolvedImdbId.toLowerCase()], tmdbApiKey);
+      const match = found[resolvedImdbId.toLowerCase()];
+      if (match && match.kind === 'show') {
+        resolvedTmdbId = match.tmdbId;
+        resolvedTitle = match.title || resolvedTitle;
+        resolvedYear = match.year || resolvedYear;
+        resolvedIsAnime = resolvedIsAnime || Boolean(match.isAnime);
+        resolvedPoster = match.posterUrl || resolvedPoster;
+        resolvedOverview = match.overview || resolvedOverview;
+      }
+    }
+
+    if (!resolvedTmdbId && show.malId) {
+      const malMap = await resolveMalIdsBatch([show.malId], 'ANIME');
+      const mal = malMap[show.malId];
+      if (mal) {
+        resolvedAnilistId = mal.anilistId;
+        resolvedTitle = mal.title || resolvedTitle;
+        resolvedYear = mal.year || resolvedYear;
+        resolvedIsAnime = true;
+        resolvedPoster = mal.posterUrl || resolvedPoster;
+        resolvedOverview = mal.overview || resolvedOverview;
+      }
+    }
+
+    if (resolvedTmdbId) {
+      const fresh = await hydrateLiveShow(
+        {
+          id: show.id,
+          source: 'tmdb',
+          externalId: resolvedTmdbId,
+          domain: 'watch',
+          kind: 'show',
+          mediaType: resolvedIsAnime ? 'anime' : 'tv',
+          title: resolvedTitle,
+          year: resolvedYear,
+          genres: show.genres,
+          rating: show.rating || 7.8,
+          posterUrl: resolvedPoster,
+          backdropUrl: show.backdropUrl || resolvedPoster,
+          overview: resolvedOverview,
+        },
+        tmdbApiKey
+      );
+      return {
+        ...fresh,
+        id: show.id,
+        tmdbId: resolvedTmdbId,
+        ...(resolvedImdbId ? { imdbId: resolvedImdbId } : {}),
+        ...(show.tvdbId ? { tvdbId: show.tvdbId } : {}),
+        ...(show.malId ? { malId: show.malId } : {}),
+        ...(resolvedAnilistId ? { anilistId: resolvedAnilistId } : {}),
+        mediaType: resolvedIsAnime || fresh.mediaType === 'anime' ? 'anime' : 'tv',
+        importPendingHydration: false,
+      };
+    }
+
+    const searchTitle = resolvedTitle
+      .replace(/\s*\(Season\s+\d+[^)]*\)/i, '')
+      .trim();
+    const initialFilter: SearchMediaFilter = resolvedIsAnime ? 'anime' : 'tv';
+    let hits = await searchLiveMedia(searchTitle, initialFilter, tmdbApiKey);
+    if (hits.filter((h) => h.kind === 'show').length === 0 && initialFilter === 'anime') {
+      hits = await searchLiveMedia(searchTitle, 'tv', tmdbApiKey);
+    }
+    const targetNorm = normalizeTitleKey(searchTitle);
+    const showsOnly = hits.filter((h) => h.kind === 'show');
+    const best =
+      showsOnly.find(
+        (h) =>
+          normalizeTitleKey(h.title) === targetNorm &&
+          (!h.year || !resolvedYear || Math.abs(h.year - resolvedYear) <= 3)
+      ) ||
+      showsOnly.find((h) => normalizeTitleKey(h.title).includes(targetNorm)) ||
+      showsOnly[0];
+    if (!best) return null;
+
+    const fresh = await hydrateLiveShow(best, tmdbApiKey);
+    return {
+      ...fresh,
+      id: show.id,
+      ...(resolvedImdbId ? { imdbId: resolvedImdbId } : {}),
+      ...(show.tvdbId ? { tvdbId: show.tvdbId } : {}),
+      ...(show.malId ? { malId: show.malId } : {}),
+      ...(resolvedAnilistId ? { anilistId: resolvedAnilistId } : {}),
+      mediaType: resolvedIsAnime || fresh.mediaType === 'anime' ? 'anime' : 'tv',
+      importPendingHydration: false,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Just-in-Time & background hydrator for imported Read stubs (Novel / Manga / Comic). */
+export async function hydrateImportedReadStub(
+  item: ReadItem,
+  tmdbApiKey?: string
+): Promise<Partial<ReadItem> | null> {
+  try {
+    if (item.format === 'manga') {
+      const patch: Partial<ReadItem> = {
+        importPendingHydration: false,
+      };
+      let resolvedTitle = item.title;
+      let resolvedYear = item.year;
+
+      if (item.malId) {
+        const malMap = await resolveMalIdsBatch([item.malId], 'MANGA');
+        const mal = malMap[item.malId];
+        if (mal) {
+          resolvedTitle = mal.title || resolvedTitle;
+          resolvedYear = mal.year || resolvedYear;
+          patch.anilistId = mal.anilistId;
+          patch.malId = item.malId;
+          if (mal.posterUrl && !item.coverUrl) {
+            patch.coverUrl = mal.posterUrl;
+            patch.backdropUrl = mal.backdropUrl || mal.posterUrl;
+          }
+          if (mal.overview) patch.overview = mal.overview;
+          if (mal.genres.length > 0) patch.genres = syncAnimeGenre(mal.genres, false);
+          if (mal.rating) patch.rating = Number((mal.rating / 2).toFixed(1));
+          if (mal.chapters && mal.chapters > 0) {
+            patch.totalUnits = mal.chapters;
+            patch.totalUnitsSource = 'api';
+          }
+          if (mal.status) patch.publicationStatus = mal.status;
+        }
+      }
+
+      if (!patch.coverUrl || !item.coverUrl || /openlibrary\.org/i.test(item.coverUrl)) {
+        const hits = await searchLiveMedia(resolvedTitle, 'manga', tmdbApiKey);
+        const norm = normalizeTitleKey(resolvedTitle);
+        const best =
+          hits.find((h) => h.kind === 'read' && normalizeTitleKey(h.title) === norm) ||
+          hits.find((h) => h.kind === 'read');
+        if (best) {
+          if (best.posterUrl) {
+            patch.coverUrl = best.posterUrl;
+            patch.backdropUrl = best.backdropUrl || best.posterUrl;
+          }
+          if (best.overview && !patch.overview) patch.overview = best.overview;
+          if (best.director && item.creator === 'Author') patch.creator = best.director;
+          if (best.totalUnits && !patch.totalUnits && !best.totalUnitsEstimated) {
+            patch.totalUnits = best.totalUnits;
+            patch.totalUnitsSource = 'api';
+          }
+        }
+      }
+
+      const liveChap = await fetchLiveMangaChapterCount(resolvedTitle, resolvedYear);
+      if (liveChap?.totalChapters && liveChap.totalChapters > 0) {
+        patch.totalUnits = liveChap.totalChapters;
+        patch.totalUnitsSource = 'api';
+        patch.totalUnitsSyncedAt = liveChap.checkedAt || new Date().toISOString();
+      }
+      if (liveChap?.status) patch.publicationStatus = liveChap.status;
+
+      const vols = await fetchOfficialMangaVolumes(
+        resolvedTitle,
+        resolvedYear,
+        patch.totalUnits || item.totalUnits
+      );
+      if (vols?.found && vols.volumes.length > 0) {
+        patch.mangaVolumes = vols.volumes;
+        patch.mangaVolumesSource = vols.source;
+        patch.mangaVolumesSyncedAt = vols.checkedAt;
+        if (!patch.totalUnits || patch.totalUnits < vols.volumes[vols.volumes.length - 1].endChapter) {
+          patch.totalUnits = Math.max(
+            patch.totalUnits || 0,
+            vols.volumes[vols.volumes.length - 1].endChapter
+          );
+          patch.totalUnitsSource = 'api';
+        }
+      }
+
+      return patch;
+    }
+
+    if (item.format === 'comic') {
+      const cleanIsbn = extractReadItemIsbn(item);
+      if (isCollectedComicItem(item)) {
+        const col = await fetchComicCollectionIssues({
+          title: item.title,
+          isbn: cleanIsbn,
+          overview: item.overview,
+          publisher: item.comicPublisher,
+          wiki: item.comicSeriesWiki,
+          pageTitle: item.comicSeriesVolTitle,
+          limit: Math.max(80, item.totalUnits),
+        });
+        if (Object.keys(col.issues).length > 0) {
+          const total = col.totalIssues || item.totalUnits;
+          return {
+            importPendingHydration: false,
+            comicKind: 'collection',
+            ...(col.wiki ? { comicSeriesWiki: col.wiki } : {}),
+            ...(col.collectionPageTitle ? { comicSeriesVolTitle: col.collectionPageTitle } : {}),
+            ...(col.publisher ? { comicPublisher: col.publisher } : {}),
+            ...(col.coverUrl ? { coverUrl: col.coverUrl, backdropUrl: col.coverUrl } : {}),
+            ...(col.year ? { year: col.year } : {}),
+            totalUnits: total,
+            baseTotalUnits: total,
+            issueDetails: col.issues,
+            issueDetailsKey: `default::${total}::${COMIC_ISSUE_CACHE_VERSION}`,
+          };
+        }
+      }
+
+      const hits = await searchLiveMedia(item.title, 'comic', tmdbApiKey);
+      const best = hits.find((h) => h.kind === 'read');
+      if (best) {
+        const liveRead = hydrateLiveReadItem(best);
+        return {
+          importPendingHydration: false,
+          coverUrl: liveRead.coverUrl || item.coverUrl,
+          backdropUrl: liveRead.backdropUrl || item.backdropUrl || liveRead.coverUrl,
+          overview: liveRead.overview || item.overview,
+          comicPublisher: liveRead.comicPublisher || item.comicPublisher,
+          comicKind: liveRead.comicKind || item.comicKind,
+          comicSeriesWiki: liveRead.comicSeriesWiki,
+          comicSeriesVolTitle: liveRead.comicSeriesVolTitle,
+          totalUnits: liveRead.totalUnits || item.totalUnits,
+          baseTotalUnits: liveRead.baseTotalUnits || item.baseTotalUnits,
+          editionCovers: liveRead.editionCovers,
+          editionIssueCounts: liveRead.editionIssueCounts,
+          editionVariants: liveRead.editionVariants,
+        };
+      }
+      return { importPendingHydration: false };
+    }
+
+    // Novel: ISBN lookup first, then live novel search (Apple Books + Open Library)
+    let best: LiveSearchResult | undefined;
+    if (item.isbn) {
+      const isbnHits = await searchByIsbn(item.isbn);
+      best = isbnHits.find((h) => h.kind === 'read');
+    }
+    if (!best) {
+      const hits = await searchLiveMedia(item.title, 'novel', tmdbApiKey);
+      const norm = normalizeTitleKey(item.title);
+      const reads = hits.filter((h) => h.kind === 'read');
+      best =
+        reads.find((h) => normalizeTitleKey(h.title) === norm) ||
+        reads.find((h) => normalizeTitleKey(h.title).includes(norm)) ||
+        reads[0];
+    }
+    if (!best) return { importPendingHydration: false };
+
+    const hydrated = hydrateLiveReadItem(best);
+    return {
+      importPendingHydration: false,
+      title: item.title || hydrated.title,
+      creator:
+        !item.creator || item.creator === 'Author' ? hydrated.creator : item.creator,
+      coverUrl: hydrated.coverUrl || item.coverUrl,
+      backdropUrl: hydrated.backdropUrl || hydrated.coverUrl || item.backdropUrl,
+      overview:
+        item.overview && !item.overview.includes('· Published by ')
+          ? item.overview
+          : hydrated.overview || item.overview,
+      genres: hydrated.genres.length > 0 ? hydrated.genres : item.genres,
+      year: item.year || hydrated.year,
+      totalUnits:
+        item.totalUnitsSource === 'estimated' && hydrated.totalUnits
+          ? hydrated.totalUnits
+          : item.totalUnits,
+      totalUnitsSource: hydrated.totalUnitsSource || item.totalUnitsSource,
+      ...(hydrated.isbn && !item.isbn ? { isbn: hydrated.isbn } : {}),
+      ...(best.source === 'openlibrary' && typeof best.externalId === 'string'
+        ? { openLibraryKey: best.externalId }
+        : {}),
     };
   } catch {
     return null;

@@ -3,10 +3,33 @@ import type {
   GameItem,
   GamePlatform,
   Movie,
+  PendingReadImportSync,
+  PendingShowImportSync,
   ReadItem,
   Show,
 } from '../types';
 import { lookupKnownGameChapters } from './gameChapters';
+import {
+  canonicalComicSeriesBaseKey,
+  canonicalImportReadKey,
+  extractCleanIsbn,
+  extractExplicitComicVolNumber,
+  findMatchingGameId,
+  findMatchingMovieId,
+  findMatchingReadId,
+  findMatchingShowId,
+  inferComicEditionFromTitle,
+  normalizeImportTitle,
+} from './libraryIdentity';
+
+export {
+  canonicalComicSeriesBaseKey,
+  canonicalImportReadKey,
+  extractCleanIsbn,
+  extractExplicitComicVolNumber,
+  inferComicEditionFromTitle,
+  normalizeImportTitle,
+};
 
 export type ImportSourceType =
   | 'imdb-ratings'
@@ -18,6 +41,9 @@ export type ImportSourceType =
   | 'comic-geeks-csv'
   | 'cue-library-csv'
   | 'trakt-tvtime-json'
+  | 'trakt-zip'
+  | 'mal-anime-xml'
+  | 'mal-manga-xml'
   | 'text-finished-log'
   | 'cue-backup'
   | 'unknown';
@@ -42,6 +68,11 @@ export interface ImportCandidate {
   title: string;
   year: number;
   externalConst?: string;
+  tmdbId?: number;
+  tvdbId?: number;
+  imdbId?: string;
+  malId?: number;
+  anilistId?: number;
   url?: string;
   posterUrl?: string;
   genres: string[];
@@ -50,6 +81,7 @@ export interface ImportCandidate {
   communityRating?: number;
   userRating?: number; // 1..5 scale
   completed: boolean;
+  inProgress?: boolean;
   readStatus?: 'reading' | 'want_to_read' | 'finished';
   totalUnits?: number;
   dateStr?: string;
@@ -57,6 +89,10 @@ export interface ImportCandidate {
   seasonDates?: Record<number, string>;
   platformHint?: GamePlatform;
   overview?: string;
+  importNote?: string;
+  pendingShowSync?: PendingShowImportSync;
+  pendingReadSync?: PendingReadImportSync;
+  mergedSourceCount?: number;
   needsResolution?: boolean;
   rowNumber?: number;
   existingId?: string;
@@ -88,17 +124,7 @@ export interface PreparedImportEntry {
   game?: GameItem;
 }
 
-export function normalizeImportTitle(raw: string): string {
-  return raw
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[:/\\\-–—_.,!?'"]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-export function slugifyImportId(prefix: string, title: string, externalId?: string): string {
+function slugifyImportId(prefix: string, title: string, externalId?: string): string {
   if (externalId) {
     const cleanExt = externalId.replace(/[^a-zA-Z0-9_-]/g, '');
     if (cleanExt) return `${prefix}-${cleanExt}`;
@@ -110,6 +136,7 @@ export function slugifyImportId(prefix: string, title: string, externalId?: stri
   }
   return `${prefix}-${base}-${hash.toString(36).slice(0, 5)}`;
 }
+export { slugifyImportId };
 
 /** RFC-4180 compliant CSV parser handling UTF-8 BOM, quoted commas, escaped quotes, and CRLF/LF. */
 export function parseCsvRows(input: string): string[][] {
@@ -315,6 +342,7 @@ function parseImdbAccountExportCsv(
       title: rawId,
       year: parseYear(dateStr || '', 2024),
       externalConst: rawId,
+      imdbId: rawId,
       url: `https://www.imdb.com/title/${rawId}/`,
       genres: [],
       userRating,
@@ -389,6 +417,7 @@ export function applyResolvedImdbBatch(
 
     nextCandidates.push({
       ...c,
+      imdbId: id,
       title: info.title,
       year: info.year || c.year,
       kind: classified.kind,
@@ -440,6 +469,15 @@ function parseImdbCsv(rows: string[][], headers: Record<string, number>, fileNam
   const candidates: ImportCandidate[] = [];
   const skipped: SkippedImportRow[] = [];
   const seen = new Set<string>();
+  const episodeRows: Array<{
+    rowNumber: number;
+    imdbId: string;
+    fullTitle: string;
+    parentTitleHint: string;
+    epTitle: string;
+    rating?: number;
+    dateStr?: string;
+  }> = [];
 
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
@@ -447,6 +485,35 @@ function parseImdbCsv(rows: string[][], headers: Record<string, number>, fileNam
     if (!title) continue;
 
     const rawType = cell(r, headers, 'Title Type');
+    const normType = rawType.toLowerCase().replace(/[^a-z]/g, '');
+    const imdbId = cell(r, headers, 'Const').toLowerCase();
+    const yourRating = parseRatingTenToFive(cell(r, headers, 'Your Rating'));
+    const dateRated = cell(r, headers, 'Date Rated');
+
+    if (normType === 'tvepisode' || normType === 'episode') {
+      const colonIdx = title.indexOf(':');
+      const parentTitleHint = colonIdx > 0 ? title.slice(0, colonIdx).trim() : '';
+      const epTitle = colonIdx > 0 ? title.slice(colonIdx + 1).trim() : title;
+      if (imdbId) {
+        episodeRows.push({
+          rowNumber: i + 1,
+          imdbId,
+          fullTitle: title,
+          parentTitleHint,
+          epTitle,
+          rating: yourRating,
+          dateStr: dateRated || cell(r, headers, 'Release Date', 'Created') || undefined,
+        });
+      } else {
+        skipped.push({
+          rowNumber: i + 1,
+          title,
+          reason: 'Individual episode row — missing IMDb ID',
+        });
+      }
+      continue;
+    }
+
     const genresRaw = cell(r, headers, 'Genres');
     const genres = genresRaw
       ? genresRaw.split(',').map((g) => g.trim()).filter(Boolean)
@@ -458,7 +525,6 @@ function parseImdbCsv(rows: string[][], headers: Record<string, number>, fileNam
       continue;
     }
 
-    const imdbId = cell(r, headers, 'Const');
     const dedupeKey = imdbId || `${classified.kind}:${normalizeImportTitle(title)}`;
     if (seen.has(dedupeKey)) {
       skipped.push({ rowNumber: i + 1, title, reason: 'Duplicate row inside CSV' });
@@ -466,8 +532,6 @@ function parseImdbCsv(rows: string[][], headers: Record<string, number>, fileNam
     }
     seen.add(dedupeKey);
 
-    const yourRating = parseRatingTenToFive(cell(r, headers, 'Your Rating'));
-    const dateRated = cell(r, headers, 'Date Rated');
     const imdbRating = Number(cell(r, headers, 'IMDb Rating')) || undefined;
     const runtime = Number(cell(r, headers, 'Runtime (mins)')) || undefined;
     const year = parseYear(cell(r, headers, 'Year', 'Release Date'));
@@ -485,6 +549,7 @@ function parseImdbCsv(rows: string[][], headers: Record<string, number>, fileNam
       title,
       year,
       externalConst: imdbId || undefined,
+      imdbId: /^tt\d{5,12}$/i.test(imdbId) ? imdbId : undefined,
       url: cell(r, headers, 'URL') || undefined,
       genres: genres.length > 0 ? genres.slice(0, 3) : [classified.kind === 'game' ? 'Video Game' : 'Drama'],
       creator: directors || undefined,
@@ -495,6 +560,48 @@ function parseImdbCsv(rows: string[][], headers: Record<string, number>, fileNam
       dateStr: dateRated || cell(r, headers, 'Release Date', 'Created') || undefined,
       overview: desc || undefined,
     });
+  }
+
+  // Attach IMDb TV Episode rows to matching parent Show candidates in the same CSV
+  if (episodeRows.length > 0) {
+    const showByNorm = new Map<string, ImportCandidate>();
+    for (const c of candidates) {
+      if (c.kind === 'show') {
+        const k = normalizeImportTitle(c.title);
+        if (k && !showByNorm.has(k)) showByNorm.set(k, c);
+      }
+    }
+    for (const ep of episodeRows) {
+      const parentNorm = normalizeImportTitle(ep.parentTitleHint);
+      let targetShow = parentNorm ? showByNorm.get(parentNorm) : undefined;
+      if (!targetShow && parentNorm) {
+        for (const [k, cand] of showByNorm.entries()) {
+          if (parentNorm.startsWith(k) || k.startsWith(parentNorm)) {
+            targetShow = cand;
+            break;
+          }
+        }
+      }
+      if (targetShow) {
+        if (!targetShow.pendingShowSync) targetShow.pendingShowSync = {};
+        if (!targetShow.pendingShowSync.pendingImdbEpisodes) {
+          targetShow.pendingShowSync.pendingImdbEpisodes = [];
+        }
+        targetShow.pendingShowSync.pendingImdbEpisodes.push({
+          imdbId: ep.imdbId,
+          title: ep.epTitle,
+          rating: ep.rating,
+          dateStr: ep.dateStr,
+        });
+        targetShow.mergedSourceCount = (targetShow.mergedSourceCount || 1) + 1;
+      } else {
+        skipped.push({
+          rowNumber: ep.rowNumber,
+          title: ep.fullTitle,
+          reason: 'Episode row (parent series not found in CSV)',
+        });
+      }
+    }
   }
 
   return { source, sourceLabel, candidates, skipped };
@@ -920,10 +1027,18 @@ function normalizeFoldLower(raw: string): string {
     .trim();
 }
 
-function extractCleanIsbn(raw: string): string {
-  const cleaned = raw.replace(/[^0-9Xx]/g, '').toUpperCase();
-  if (cleaned.length === 13 || cleaned.length === 10) return cleaned;
-  return '';
+function stripImportHtml(raw: string): string {
+  return raw
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function classifyReadFormat(input: {
@@ -1002,22 +1117,112 @@ export function classifyReadFormat(input: {
   return 'novel';
 }
 
+function extractMangaSeriesAndVolume(rawTitle: string): { seriesTitle: string; volumeNumber?: number } {
+  // Japanese Goodreads pattern: "ドラゴンボール超 20 [Dragon Ball Super 20: ...]"
+  const jpBracketMatch = rawTitle.match(/\[([^\]]+)\]\s*$/);
+  const working = jpBracketMatch ? jpBracketMatch[1].trim() : rawTitle.trim();
+
+  // Strip parenthetical series marker like "(Dragon Ball Super, #1)" -> "#1" handled below
+  const cleanedSeriesTag = working
+    .replace(/\(([^)]*#\d+[^)]*)\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Pattern 1: "Title, Vol. 1: Subtitle" or "Title Vol 20 - Subtitle" or "Title Deluxe Volume 3"
+  const volMatch = cleanedSeriesTag.match(
+    /^(.*?)(?:,\s*|\s+[-–—]\s*|\s+)(?:(?:deluxe|collector'?s|omnibus|3-in-1)\s+)?(?:vol(?:ume)?\.?|v\.)\s*(\d+)(?:\s*[:\-–—].*)?$/i
+  );
+  if (volMatch && volMatch[1].trim().length >= 2) {
+    return {
+      seriesTitle: volMatch[1].replace(/[,\-–—:\s]+$/g, '').trim(),
+      volumeNumber: Number(volMatch[2]),
+    };
+  }
+
+  // Pattern 2: "Dragon Ball Super 20: ..." or "Dragon Ball Super 20" (trailing standalone volume int <= 200)
+  const numColonMatch = cleanedSeriesTag.match(/^(.*?)\s+(\d{1,3})(?:\s*[:\-–—].*)$/);
+  if (numColonMatch && numColonMatch[1].trim().length >= 2) {
+    const n = Number(numColonMatch[2]);
+    if (n >= 0 && n <= 200) {
+      return {
+        seriesTitle: numColonMatch[1].replace(/[,\-–—:\s]+$/g, '').trim(),
+        volumeNumber: n,
+      };
+    }
+  }
+
+  // Pattern 3: bare trailing number inside JP bracketed titles or CSV, e.g. "Dragon Ball Super 18"
+  if (jpBracketMatch) {
+    const bareNum = cleanedSeriesTag.match(/^(.*?)\s+(\d{1,3})$/);
+    if (bareNum && bareNum[1].trim().length >= 2) {
+      return {
+        seriesTitle: bareNum[1].trim(),
+        volumeNumber: Number(bareNum[2]),
+      };
+    }
+  }
+
+  // Pattern 4: explicit hash in raw title ("Series Name, #12")
+  const hashMatch = working.match(/^(.*?)(?:,\s*|\s+)#(\d+)(?:\s*[:\-–—)\]]|$)/);
+  if (hashMatch && hashMatch[1].trim().length >= 2) {
+    return {
+      seriesTitle: hashMatch[1].replace(/[(\[,\-–—:\s]+$/g, '').trim(),
+      volumeNumber: Number(hashMatch[2]),
+    };
+  }
+
+  const noVol = working.replace(/\s*\([^)]*#\d+[^)]*\)\s*$/, '').trim() || working;
+  return { seriesTitle: noVol };
+}
+
+function extractSingleComicIssueSeries(
+  rawTitle: string
+): { seriesTitle: string; issueNumber: number } | null {
+  if (
+    /\b(?:omnibus|compendium|tpb|tp|hardcover|hc|trade\s+paperback|deluxe|absolute|compact\s+comics|complete\s+collection|epic\s+collection|box\s+set|vol(?:ume)?\.?\s*\d+)\b/i.test(
+      rawTitle
+    )
+  ) {
+    return null;
+  }
+  const m = rawTitle.match(/^(.+?)\s+#(\d+)(?:\b|\s|$)/);
+  if (!m) return null;
+  const issueNum = Number(m[2]);
+  if (!Number.isFinite(issueNum) || issueNum < 0) return null;
+  return {
+    seriesTitle: m[1].trim(),
+    issueNumber: issueNum,
+  };
+}
+
 function parseGoodreadsCsv(rows: string[][], headers: Record<string, number>): ParsedImportBatch {
   const candidates: ImportCandidate[] = [];
   const skipped: SkippedImportRow[] = [];
-  const seen = new Set<string>();
+  const seenNonGrouped = new Set<string>();
+
+  interface GoodreadsRowItem {
+    rowNumber: number;
+    rawTitle: string;
+    cleanTitle: string;
+    author: string;
+    publisher: string;
+    isbn: string;
+    pages: number;
+    year: number;
+    myRating?: number;
+    readStatus: 'reading' | 'want_to_read' | 'finished';
+    mediaType: 'novel' | 'manga' | 'comic';
+    dateStr?: string;
+    note?: string;
+  }
+
+  const parsedRows: GoodreadsRowItem[] = [];
 
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
     const rawTitle = cell(r, headers, 'Title');
     if (!rawTitle) continue;
     const cleanTitle = rawTitle.replace(/\s*\([^)]*#\d+[^)]*\)\s*$/, '').trim() || rawTitle;
-    const key = normalizeImportTitle(cleanTitle);
-    if (seen.has(key)) {
-      skipped.push({ rowNumber: i + 1, title: cleanTitle, reason: 'Duplicate row inside CSV' });
-      continue;
-    }
-    seen.add(key);
 
     const author = cell(r, headers, 'Author', 'Author l-f').replace(/\s+/g, ' ').trim();
     const additionalAuthors = cell(r, headers, 'Additional Authors').replace(/\s+/g, ' ').trim();
@@ -1030,9 +1235,12 @@ function parseGoodreadsCsv(rows: string[][], headers: Record<string, number>): P
     const pages = Number(cell(r, headers, 'Number of Pages')) || 320;
     const year = parseYear(cell(r, headers, 'Original Publication Year', 'Year Published'));
     const myRating = parseStarRatingFive(cell(r, headers, 'My Rating'));
+    const review = stripImportHtml(cell(r, headers, 'My Review'));
+    const privNotes = stripImportHtml(cell(r, headers, 'Private Notes'));
+    const note = [review, privNotes].filter(Boolean).join(' — ') || undefined;
 
     const shelfState = exclusiveShelf || bookshelves;
-    const readStatus: ImportCandidate['readStatus'] = shelfState.includes('currently')
+    const readStatus: 'reading' | 'want_to_read' | 'finished' = shelfState.includes('currently')
       ? 'reading'
       : shelfState === 'read' || /\bread\b/.test(exclusiveShelf)
         ? 'finished'
@@ -1048,30 +1256,234 @@ function parseGoodreadsCsv(rows: string[][], headers: Record<string, number>): P
       exclusiveShelf,
     });
 
+    parsedRows.push({
+      rowNumber: i + 1,
+      rawTitle,
+      cleanTitle,
+      author,
+      publisher,
+      isbn,
+      pages,
+      year,
+      myRating,
+      readStatus,
+      mediaType,
+      dateStr: cell(r, headers, 'Date Read', 'Date Added') || undefined,
+      note,
+    });
+  }
+
+  const mangaGroups = new Map<
+    string,
+    Array<GoodreadsRowItem & { seriesTitle: string; volumeNumber?: number }>
+  >();
+  const singleIssueGroups = new Map<
+    string,
+    Array<GoodreadsRowItem & { seriesTitle: string; issueNumber: number }>
+  >();
+
+  for (const item of parsedRows) {
+    if (item.mediaType === 'manga') {
+      const info = extractMangaSeriesAndVolume(item.rawTitle);
+      const groupKey = normalizeImportTitle(info.seriesTitle);
+      if (groupKey && (info.volumeNumber !== undefined || parsedRows.filter((p) => p.mediaType === 'manga').length > 1)) {
+        const list = mangaGroups.get(groupKey) || [];
+        list.push({ ...item, seriesTitle: info.seriesTitle, volumeNumber: info.volumeNumber });
+        mangaGroups.set(groupKey, list);
+        continue;
+      }
+    }
+
+    if (item.mediaType === 'comic') {
+      const single = extractSingleComicIssueSeries(item.rawTitle);
+      if (single) {
+        const groupKey = normalizeImportTitle(single.seriesTitle);
+        if (groupKey) {
+          const list = singleIssueGroups.get(groupKey) || [];
+          list.push({ ...item, seriesTitle: single.seriesTitle, issueNumber: single.issueNumber });
+          singleIssueGroups.set(groupKey, list);
+          continue;
+        }
+      }
+    }
+
+    const key = item.isbn || normalizeImportTitle(item.cleanTitle);
+    if (seenNonGrouped.has(key)) {
+      skipped.push({ rowNumber: item.rowNumber, title: item.cleanTitle, reason: 'Duplicate row inside CSV' });
+      continue;
+    }
+    seenNonGrouped.add(key);
+
     const totalUnits =
-      mediaType === 'comic'
-        ? Math.max(4, Math.min(80, Math.round(pages / 24)))
-        : mediaType === 'manga'
-          ? Math.max(6, Math.min(120, Math.round(pages / 18)))
-          : Math.max(8, Math.min(120, Math.round(pages / 14)));
+      item.mediaType === 'comic'
+        ? Math.max(4, Math.min(80, Math.round(item.pages / 24)))
+        : item.mediaType === 'manga'
+          ? Math.max(6, Math.min(120, Math.round(item.pages / 18)))
+          : Math.max(8, Math.min(120, Math.round(item.pages / 14)));
 
     candidates.push({
-      tempId: `gr-${i}-${key.slice(0, 16)}`,
+      tempId: `gr-${item.rowNumber}-${normalizeImportTitle(item.cleanTitle).slice(0, 16)}`,
       kind: 'read',
       domain: 'read',
-      mediaType,
-      title: cleanTitle,
-      year,
-      externalConst: isbn || undefined,
-      posterUrl: isbn ? `https://covers.openlibrary.org/b/isbn/${isbn}-L.jpg?default=false` : undefined,
-      genres: [mediaType === 'comic' ? 'Comics' : mediaType === 'manga' ? 'Manga' : 'Fiction'],
-      creator: author || 'Author',
-      userRating: myRating,
-      completed: readStatus === 'finished',
-      readStatus,
+      mediaType: item.mediaType,
+      title: item.cleanTitle,
+      year: item.year,
+      externalConst: item.isbn || undefined,
+      posterUrl: item.isbn
+        ? `https://covers.openlibrary.org/b/isbn/${item.isbn}-L.jpg?default=false`
+        : undefined,
+      genres: [item.mediaType === 'comic' ? 'Comics' : item.mediaType === 'manga' ? 'Manga' : 'Fiction'],
+      creator: item.author || 'Author',
+      userRating: item.myRating,
+      completed: item.readStatus === 'finished',
+      inProgress: item.readStatus === 'reading',
+      readStatus: item.readStatus,
       totalUnits,
-      dateStr: cell(r, headers, 'Date Read', 'Date Added') || undefined,
-      overview: publisher ? `${cleanTitle} · Published by ${publisher}.` : undefined,
+      dateStr: item.dateStr,
+      overview: item.publisher ? `${item.cleanTitle} · Published by ${item.publisher}.` : undefined,
+      importNote: item.note,
+      pendingReadSync: item.readStatus === 'finished' ? { markAllCompleted: true } : undefined,
+      rowNumber: item.rowNumber,
+    });
+  }
+
+  // Emit grouped Manga containers with exact completed volumes preserved
+  let groupIdx = 0;
+  for (const [, group] of mangaGroups.entries()) {
+    groupIdx += 1;
+    const sortedByVol = [...group].sort((a, b) => (a.volumeNumber ?? 999) - (b.volumeNumber ?? 999));
+    const displayTitle = sortedByVol[0].seriesTitle;
+    const completedVols = Array.from(
+      new Set(
+        sortedByVol
+          .filter((g) => g.readStatus === 'finished' && typeof g.volumeNumber === 'number')
+          .map((g) => g.volumeNumber!)
+      )
+    ).sort((a, b) => a - b);
+
+    const anyFinished = sortedByVol.some((g) => g.readStatus === 'finished');
+    const anyReading = sortedByVol.some((g) => g.readStatus === 'reading');
+    const allFinished = sortedByVol.every((g) => g.readStatus === 'finished');
+
+    // If the user logged individual volumes, treat multi-volume series with multiple read vols as 'reading' (or 'finished' if single entry marked read with no volume split)
+    const readStatus: 'reading' | 'want_to_read' | 'finished' =
+      group.length === 1 && sortedByVol[0].volumeNumber === undefined
+        ? sortedByVol[0].readStatus
+        : anyReading || (anyFinished && completedVols.length > 0)
+          ? 'reading'
+          : anyFinished && allFinished
+            ? 'finished'
+            : 'want_to_read';
+
+    const ratings = sortedByVol.map((g) => g.myRating).filter((n): n is number => Boolean(n));
+    const avgRating =
+      ratings.length > 0
+        ? Math.max(1, Math.min(5, Math.round(ratings.reduce((a, b) => a + b, 0) / ratings.length)))
+        : undefined;
+    const coverEntry = sortedByVol.find((g) => g.isbn) || sortedByVol[0];
+    const latestDate = sortedByVol
+      .map((g) => g.dateStr)
+      .filter((d): d is string => Boolean(d))
+      .sort()
+      .pop();
+    const notes = sortedByVol
+      .map((g) => (g.note && g.volumeNumber ? `Vol. ${g.volumeNumber}: ${g.note}` : g.note))
+      .filter((n): n is string => Boolean(n));
+
+    const estimatedMaxVol = Math.max(
+      completedVols.length > 0 ? Math.max(...completedVols) : 1,
+      group.length
+    );
+
+    candidates.push({
+      tempId: `gr-manga-${groupIdx}-${normalizeImportTitle(displayTitle).slice(0, 16)}`,
+      kind: 'read',
+      domain: 'read',
+      mediaType: 'manga',
+      title: displayTitle,
+      year: Math.min(...sortedByVol.map((g) => g.year)),
+      externalConst: coverEntry.isbn || undefined,
+      posterUrl: coverEntry.isbn
+        ? `https://covers.openlibrary.org/b/isbn/${coverEntry.isbn}-L.jpg?default=false`
+        : undefined,
+      genres: ['Manga'],
+      creator: sortedByVol.find((g) => g.author)?.author || 'Author',
+      userRating: avgRating,
+      completed: readStatus === 'finished',
+      inProgress: readStatus === 'reading',
+      readStatus,
+      totalUnits: Math.max(12, estimatedMaxVol * 10),
+      dateStr: latestDate,
+      overview:
+        completedVols.length > 0
+          ? `${displayTitle} · ${completedVols.length} volumes imported from Goodreads.`
+          : sortedByVol[0].publisher
+            ? `${displayTitle} · Published by ${sortedByVol[0].publisher}.`
+            : undefined,
+      importNote: notes.length > 0 ? notes.slice(0, 5).join(' · ') : undefined,
+      pendingReadSync:
+        completedVols.length > 0
+          ? { completedVolumes: completedVols }
+          : readStatus === 'finished'
+            ? { markAllCompleted: true }
+            : undefined,
+      mergedSourceCount: group.length,
+      rowNumber: sortedByVol[0].rowNumber,
+    });
+  }
+
+  // Emit grouped single comic issue runs into unified series containers
+  for (const [, group] of singleIssueGroups.entries()) {
+    groupIdx += 1;
+    const sorted = [...group].sort((a, b) => a.issueNumber - b.issueNumber);
+    const displayTitle = sorted[0].seriesTitle;
+    const completedIssues = Array.from(
+      new Set(
+        sorted.filter((g) => g.readStatus === 'finished' && g.issueNumber > 0).map((g) => g.issueNumber)
+      )
+    ).sort((a, b) => a - b);
+    const anyFinished = completedIssues.length > 0;
+    const anyReading = sorted.some((g) => g.readStatus === 'reading');
+    const readStatus: 'reading' | 'want_to_read' | 'finished' = anyReading || anyFinished
+      ? 'reading'
+      : 'want_to_read';
+    const ratings = sorted.map((g) => g.myRating).filter((n): n is number => Boolean(n));
+    const avgRating =
+      ratings.length > 0
+        ? Math.max(1, Math.min(5, Math.round(ratings.reduce((a, b) => a + b, 0) / ratings.length)))
+        : undefined;
+    const coverEntry = sorted.find((g) => g.isbn) || sorted[0];
+    const latestDate = sorted
+      .map((g) => g.dateStr)
+      .filter((d): d is string => Boolean(d))
+      .sort()
+      .pop();
+    const maxIss = Math.max(6, completedIssues.length > 0 ? Math.max(...completedIssues) : sorted.length);
+
+    candidates.push({
+      tempId: `gr-comic-${groupIdx}-${normalizeImportTitle(displayTitle).slice(0, 16)}`,
+      kind: 'read',
+      domain: 'read',
+      mediaType: 'comic',
+      title: displayTitle,
+      year: Math.min(...sorted.map((g) => g.year)),
+      externalConst: coverEntry.isbn || undefined,
+      posterUrl: coverEntry.isbn
+        ? `https://covers.openlibrary.org/b/isbn/${coverEntry.isbn}-L.jpg?default=false`
+        : undefined,
+      genres: ['Comics'],
+      creator: sorted.find((g) => g.author)?.author || sorted[0].publisher || 'Author',
+      userRating: avgRating,
+      completed: false,
+      inProgress: readStatus === 'reading',
+      readStatus,
+      totalUnits: maxIss,
+      dateStr: latestDate,
+      overview: `${displayTitle} · ${group.length} issue(s) imported from Goodreads.`,
+      pendingReadSync:
+        completedIssues.length > 0 ? { completedIssueNumbers: completedIssues } : undefined,
+      mergedSourceCount: group.length,
+      rowNumber: sorted[0].rowNumber,
     });
   }
 
@@ -1080,6 +1492,697 @@ function parseGoodreadsCsv(rows: string[][], headers: Record<string, number>): P
     sourceLabel: 'Goodreads Library CSV',
     candidates,
     skipped,
+  };
+}
+
+function formatEpisodeKeyCode(season: number, episode: number): string {
+  return `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`;
+}
+
+function isLikelyAnimeTitleOrGenres(title: string, genres: string[] = []): boolean {
+  const hay = `${title} ${genres.join(' ')}`.toLowerCase();
+  return (
+    genres.some((g) => g.toLowerCase() === 'anime') ||
+    KNOWN_ANIME_HINTS.some((kw) => hay.includes(kw))
+  );
+}
+
+/** Parses MyAnimeList XML export (`<myanimelist>`) for Anime (grouped into multi-season shows + movies) and Manga. */
+export function parseMalXml(xmlText: string): ParsedImportBatch {
+  const extractBlocks = (tag: string): string[] => {
+    const out: string[] = [];
+    const re = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(xmlText)) !== null) {
+      out.push(m[1]);
+    }
+    return out;
+  };
+
+  const readTag = (block: string, tag: string): string => {
+    const m = block.match(new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+    if (!m) return '';
+    let val = m[1].trim();
+    const cdata = val.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/);
+    if (cdata) val = cdata[1];
+    return stripImportHtml(val);
+  };
+
+  const validDate = (raw: string): string | undefined => {
+    if (!raw || raw.startsWith('0000')) return undefined;
+    return normalizeImportDateIso(raw);
+  };
+
+  const splitAnimeBaseTitleAndSeason = (
+    rawTitle: string
+  ): { baseTitle: string; seasonNum?: number } => {
+    let base = rawTitle.trim();
+    let seasonNum: number | undefined;
+
+    const extractSeason = (s: string): number | undefined => {
+      const m =
+        s.match(/\b(?:season|series)\s*(\d+)\b/i) ||
+        s.match(/\b(\d+)(?:st|nd|rd|th)\s+season\b/i) ||
+        s.match(/\bpart\s+(\d+)\b/i);
+      if (m) return Number(m[1]);
+      if (/\b(?:final|last)\s+season\b/i.test(s)) return undefined;
+      const roman = s.match(/\s+(II|III|IV|V|VI)$/i);
+      if (roman) {
+        const map: Record<string, number> = { II: 2, III: 3, IV: 4, V: 5, VI: 6 };
+        return map[roman[1].toUpperCase()];
+      }
+      return undefined;
+    };
+
+    seasonNum = extractSeason(base);
+    base = base
+      .replace(/\s*[:\-–—]\s*(?:the\s+)?(?:final|new|last)\s+season(?:\s*part\s*\d+)?$/i, '')
+      .replace(/\s*\(?\b(?:season|series|part|cour)\s*\d+\)?$/i, '')
+      .replace(/\s+\d+(?:st|nd|rd|th)\s+season$/i, '')
+      .replace(/\s+(?:II|III|IV|V|VI)$/i, '')
+      .replace(/\s+2$/i, '')
+      .trim();
+
+    return { baseTitle: base || rawTitle.trim(), seasonNum };
+  };
+
+  const animeBlocks = extractBlocks('anime');
+  if (animeBlocks.length > 0) {
+    interface MalAnimeParsed {
+      malId: number;
+      title: string;
+      baseTitle: string;
+      inferredSeason?: number;
+      seriesType: string;
+      totalEpisodes: number;
+      watchedEpisodes: number;
+      startDate?: string;
+      finishDate?: string;
+      score?: number;
+      status: string;
+      comments: string;
+      rowNumber: number;
+    }
+
+    const parsedAnime: MalAnimeParsed[] = [];
+    const candidates: ImportCandidate[] = [];
+    const skipped: SkippedImportRow[] = [];
+
+    animeBlocks.forEach((blk, idx) => {
+      const malId = Number(readTag(blk, 'series_animedb_id')) || 0;
+      const title = readTag(blk, 'series_title');
+      if (!title) return;
+      const seriesType = readTag(blk, 'series_type') || 'TV';
+      const totalEpisodes = Number(readTag(blk, 'series_episodes')) || 0;
+      const watchedEpisodes = Number(readTag(blk, 'my_watched_episodes')) || 0;
+      const startDate = validDate(readTag(blk, 'my_start_date'));
+      const finishDate = validDate(readTag(blk, 'my_finish_date'));
+      const rawScore = Number(readTag(blk, 'my_score')) || 0;
+      const score = rawScore > 0 ? parseRatingTenToFive(String(rawScore)) : undefined;
+      const status = readTag(blk, 'my_status');
+      const comments = readTag(blk, 'my_comments');
+
+      if (seriesType.toLowerCase() === 'movie') {
+        const completed = status === 'Completed' || (totalEpisodes > 0 && watchedEpisodes >= totalEpisodes);
+        candidates.push({
+          tempId: `mal-movie-${malId || idx}`,
+          kind: 'movie',
+          domain: 'watch',
+          mediaType: 'movie',
+          title,
+          year: Number((finishDate || startDate || '').slice(0, 4)) || 2024,
+          externalConst: malId ? `mal-${malId}` : undefined,
+          malId: malId || undefined,
+          genres: ['Anime', 'Feature Film'],
+          userRating: score,
+          completed,
+          dateStr: finishDate || startDate,
+          importNote: comments || undefined,
+          overview: `${title} · MAL Anime Movie.`,
+          rowNumber: idx + 1,
+        });
+        return;
+      }
+
+      const split = splitAnimeBaseTitleAndSeason(title);
+      parsedAnime.push({
+        malId,
+        title,
+        baseTitle: split.baseTitle,
+        inferredSeason: split.seasonNum,
+        seriesType,
+        totalEpisodes,
+        watchedEpisodes,
+        startDate,
+        finishDate,
+        score,
+        status,
+        comments,
+        rowNumber: idx + 1,
+      });
+    });
+
+    // Group TV/ONA/OVA entries under unified multi-season base show containers
+    const groups = new Map<string, MalAnimeParsed[]>();
+    for (const a of parsedAnime) {
+      const k = normalizeImportTitle(a.baseTitle);
+      if (!k) continue;
+      const list = groups.get(k) || [];
+      list.push(a);
+      groups.set(k, list);
+    }
+
+    let grpIdx = 0;
+    for (const [, group] of groups.entries()) {
+      grpIdx += 1;
+      const sorted = [...group].sort((a, b) => {
+        const sa = a.inferredSeason ?? (a.seriesType === 'TV' ? 1 : 99);
+        const sb = b.inferredSeason ?? (b.seriesType === 'TV' ? 1 : 99);
+        if (sa !== sb) return sa - sb;
+        const da = a.startDate || a.finishDate || '9999';
+        const db = b.startDate || b.finishDate || '9999';
+        if (da !== db) return da.localeCompare(db);
+        return a.malId - b.malId;
+      });
+
+      const primary = sorted[0];
+      const seasonWatchedCounts: Record<number, number> = {};
+      const seasonRatings: Record<number, number> = {};
+      const seasonFinishedAt: Record<number, string> = {};
+      const mergedMalIds: number[] = [];
+
+      const usedSeasons = new Set<number>();
+      let nextSeq = 1;
+      for (const entry of sorted) {
+        if (entry.malId) mergedMalIds.push(entry.malId);
+        let sNum = entry.inferredSeason;
+        if (!sNum || usedSeasons.has(sNum)) {
+          while (usedSeasons.has(nextSeq)) nextSeq += 1;
+          sNum = nextSeq;
+        }
+        usedSeasons.add(sNum);
+        if (entry.watchedEpisodes > 0) {
+          seasonWatchedCounts[sNum] = Math.max(seasonWatchedCounts[sNum] || 0, entry.watchedEpisodes);
+        } else if (entry.status === 'Completed' && entry.totalEpisodes > 0) {
+          seasonWatchedCounts[sNum] = Math.max(seasonWatchedCounts[sNum] || 0, entry.totalEpisodes);
+        }
+        if (entry.score) seasonRatings[sNum] = entry.score;
+        if (entry.finishDate) seasonFinishedAt[sNum] = entry.finishDate;
+      }
+
+      const allCompleted = sorted.every((e) => e.status === 'Completed');
+      const anyProgress = sorted.some(
+        (e) => e.status === 'Watching' || e.status === 'Completed' || e.watchedEpisodes > 0
+      );
+      const scores = sorted.map((e) => e.score).filter((n): n is number => Boolean(n));
+      const avgRating =
+        scores.length > 0
+          ? Math.max(1, Math.min(5, Math.round(scores.reduce((a, b) => a + b, 0) / scores.length)))
+          : undefined;
+      const dates = sorted
+        .map((e) => e.finishDate || e.startDate)
+        .filter((d): d is string => Boolean(d))
+        .sort();
+      const notes = sorted
+        .map((e) => (e.comments ? (sorted.length > 1 ? `${e.title}: ${e.comments}` : e.comments) : ''))
+        .filter(Boolean);
+
+      candidates.push({
+        tempId: `mal-anime-${primary.malId || grpIdx}`,
+        kind: 'show',
+        domain: 'watch',
+        mediaType: 'anime',
+        title: primary.baseTitle,
+        year: Number((dates[0] || '').slice(0, 4)) || 2024,
+        externalConst: primary.malId ? `mal-${primary.malId}` : undefined,
+        malId: primary.malId || undefined,
+        genres: ['Anime'],
+        userRating: avgRating,
+        completed: allCompleted,
+        inProgress: !allCompleted && anyProgress,
+        dateStr: dates[dates.length - 1],
+        seasonDates: Object.keys(seasonFinishedAt).length > 0 ? seasonFinishedAt : undefined,
+        importNote: notes.length > 0 ? notes.slice(0, 5).join(' · ') : undefined,
+        overview:
+          sorted.length > 1
+            ? `${primary.baseTitle} · ${sorted.length} MAL entries grouped.`
+            : `${primary.baseTitle} · Imported from MyAnimeList.`,
+        pendingShowSync: {
+          ...(Object.keys(seasonWatchedCounts).length > 0 ? { seasonWatchedCounts } : {}),
+          ...(Object.keys(seasonRatings).length > 0 ? { seasonRatings } : {}),
+          ...(Object.keys(seasonFinishedAt).length > 0 ? { seasonFinishedAt } : {}),
+          ...(mergedMalIds.length > 0 ? { mergedMalIds } : {}),
+          ...(allCompleted ? { markAllAiredCompleted: true } : {}),
+        },
+        mergedSourceCount: sorted.length,
+        rowNumber: primary.rowNumber,
+      });
+    }
+
+    return {
+      source: 'mal-anime-xml',
+      sourceLabel: 'MyAnimeList Anime XML',
+      candidates,
+      skipped,
+    };
+  }
+
+  const mangaBlocks = extractBlocks('manga');
+  if (mangaBlocks.length > 0) {
+    const candidates: ImportCandidate[] = [];
+    const seen = new Set<string>();
+    mangaBlocks.forEach((blk, idx) => {
+      const malId = Number(readTag(blk, 'manga_mangadb_id')) || 0;
+      const title = readTag(blk, 'manga_title');
+      if (!title) return;
+      const key = malId ? `mal:${malId}` : normalizeImportTitle(title);
+      if (seen.has(key)) return;
+      seen.add(key);
+
+      const totalChapters = Number(readTag(blk, 'manga_chapters')) || 0;
+      const readVolumes = Number(readTag(blk, 'my_read_volumes')) || 0;
+      const readChapters = Number(readTag(blk, 'my_read_chapters')) || 0;
+      const startDate = validDate(readTag(blk, 'my_start_date'));
+      const finishDate = validDate(readTag(blk, 'my_finish_date'));
+      const rawScore = Number(readTag(blk, 'my_score')) || 0;
+      const score = rawScore > 0 ? parseRatingTenToFive(String(rawScore)) : undefined;
+      const status = readTag(blk, 'my_status');
+      const comments = readTag(blk, 'my_comments');
+
+      const readStatus: 'reading' | 'want_to_read' | 'finished' =
+        status === 'Completed'
+          ? 'finished'
+          : status === 'Reading' || status === 'On-Hold' || readChapters > 0 || readVolumes > 0
+            ? 'reading'
+            : 'want_to_read';
+
+      candidates.push({
+        tempId: `mal-manga-${malId || idx}`,
+        kind: 'read',
+        domain: 'read',
+        mediaType: 'manga',
+        title,
+        year: Number((finishDate || startDate || '').slice(0, 4)) || 2024,
+        externalConst: malId ? `mal-${malId}` : undefined,
+        malId: malId || undefined,
+        genres: ['Manga'],
+        creator: 'Mangaka',
+        userRating: score,
+        completed: readStatus === 'finished',
+        inProgress: readStatus === 'reading',
+        readStatus,
+        totalUnits: totalChapters > 0 ? totalChapters : undefined,
+        dateStr: finishDate || startDate,
+        importNote: comments || undefined,
+        overview: `${title} · Imported from MyAnimeList.`,
+        pendingReadSync: {
+          ...(readChapters > 0 ? { completedChaptersCount: readChapters } : {}),
+          ...(readVolumes > 0
+            ? { completedVolumes: Array.from({ length: readVolumes }, (_, i) => i + 1) }
+            : {}),
+          ...(readStatus === 'finished' ? { markAllCompleted: true } : {}),
+        },
+        rowNumber: idx + 1,
+      });
+    });
+
+    return {
+      source: 'mal-manga-xml',
+      sourceLabel: 'MyAnimeList Manga XML',
+      candidates,
+      skipped: [],
+    };
+  }
+
+  return {
+    source: 'unknown',
+    sourceLabel: 'XML Export',
+    candidates: [],
+    skipped: [],
+    error: 'No <anime> or <manga> entries found in this MyAnimeList XML file.',
+  };
+}
+
+/** Parses an entire multi-file Trakt ZIP export archive cleanly, preserving TMDB/IMDb/TVDB IDs, episode progress & ratings. */
+export function parseTraktZipArchive(files: Record<string, string>): ParsedImportBatch {
+  const byBaseName = new Map<string, string>();
+  for (const [fullPath, content] of Object.entries(files)) {
+    const base = (fullPath.split('/').pop() || fullPath).toLowerCase();
+    byBaseName.set(base, content);
+  }
+
+  interface TraktIds {
+    tmdb?: number;
+    imdb?: string;
+    tvdb?: number;
+    trakt?: number;
+  }
+
+  interface ShowAccum {
+    key: string;
+    title: string;
+    year: number;
+    tmdbId?: number;
+    imdbId?: string;
+    tvdbId?: number;
+    airedEpisodes?: number;
+    plays?: number;
+    lastWatchedAt?: string;
+    userRating?: number;
+    inWatchlist?: boolean;
+    episodeCounts: Record<string, number>;
+    episodeFinishedAt: Record<string, string>;
+    episodeRatings: Record<string, number>;
+    seasonRatings: Record<number, number>;
+  }
+
+  interface MovieAccum {
+    key: string;
+    title: string;
+    year: number;
+    tmdbId?: number;
+    imdbId?: string;
+    completed: boolean;
+    lastWatchedAt?: string;
+    userRating?: number;
+    runDates: Set<string>;
+  }
+
+  const showsMap = new Map<string, ShowAccum>();
+  const moviesMap = new Map<string, MovieAccum>();
+
+  const toIds = (raw: unknown): TraktIds => {
+    if (!raw || typeof raw !== 'object') return {};
+    const o = raw as Record<string, unknown>;
+    return {
+      tmdb: typeof o.tmdb === 'number' && o.tmdb > 0 ? o.tmdb : undefined,
+      imdb: typeof o.imdb === 'string' && /^tt\d+/i.test(o.imdb) ? o.imdb.toLowerCase() : undefined,
+      tvdb: typeof o.tvdb === 'number' && o.tvdb > 0 ? o.tvdb : undefined,
+      trakt: typeof o.trakt === 'number' && o.trakt > 0 ? o.trakt : undefined,
+    };
+  };
+
+  const makeShowKey = (ids: TraktIds, title: string): string => {
+    if (ids.tmdb) return `tmdb:${ids.tmdb}`;
+    if (ids.imdb) return `imdb:${ids.imdb}`;
+    if (ids.tvdb) return `tvdb:${ids.tvdb}`;
+    return `title:${normalizeImportTitle(title)}`;
+  };
+
+  const makeMovieKey = (ids: TraktIds, title: string, year: number): string => {
+    if (ids.tmdb) return `tmdb:${ids.tmdb}`;
+    if (ids.imdb) return `imdb:${ids.imdb}`;
+    return `title:${normalizeImportTitle(title)}:${year}`;
+  };
+
+  const getOrCreateShow = (rawShow: unknown): ShowAccum | null => {
+    if (!rawShow || typeof rawShow !== 'object') return null;
+    const s = rawShow as Record<string, unknown>;
+    const title = typeof s.title === 'string' ? s.title.trim() : '';
+    if (!title) return null;
+    const ids = toIds(s.ids);
+    const key = makeShowKey(ids, title);
+    let acc = showsMap.get(key);
+    if (!acc) {
+      acc = {
+        key,
+        title,
+        year: Number(s.year) || 2024,
+        tmdbId: ids.tmdb,
+        imdbId: ids.imdb,
+        tvdbId: ids.tvdb,
+        airedEpisodes: typeof s.aired_episodes === 'number' ? s.aired_episodes : undefined,
+        episodeCounts: {},
+        episodeFinishedAt: {},
+        episodeRatings: {},
+        seasonRatings: {},
+      };
+      showsMap.set(key, acc);
+    } else {
+      if (!acc.tmdbId && ids.tmdb) acc.tmdbId = ids.tmdb;
+      if (!acc.imdbId && ids.imdb) acc.imdbId = ids.imdb;
+      if (!acc.tvdbId && ids.tvdb) acc.tvdbId = ids.tvdb;
+      if (!acc.airedEpisodes && typeof s.aired_episodes === 'number') {
+        acc.airedEpisodes = s.aired_episodes;
+      }
+    }
+    return acc;
+  };
+
+  const getOrCreateMovie = (rawMovie: unknown): MovieAccum | null => {
+    if (!rawMovie || typeof rawMovie !== 'object') return null;
+    const m = rawMovie as Record<string, unknown>;
+    const title = typeof m.title === 'string' ? m.title.trim() : '';
+    if (!title) return null;
+    const year = Number(m.year) || 2024;
+    const ids = toIds(m.ids);
+    const key = makeMovieKey(ids, title, year);
+    let acc = moviesMap.get(key);
+    if (!acc) {
+      acc = {
+        key,
+        title,
+        year,
+        tmdbId: ids.tmdb,
+        imdbId: ids.imdb,
+        completed: false,
+        runDates: new Set<string>(),
+      };
+      moviesMap.set(key, acc);
+    } else {
+      if (!acc.tmdbId && ids.tmdb) acc.tmdbId = ids.tmdb;
+      if (!acc.imdbId && ids.imdb) acc.imdbId = ids.imdb;
+    }
+    return acc;
+  };
+
+  const parseArraySafe = (raw: string): Array<Record<string, unknown>> => {
+    try {
+      const val = JSON.parse(raw);
+      return Array.isArray(val) ? val : [];
+    } catch {
+      return [];
+    }
+  };
+
+  // Process shards file by file so large histories don't spike memory
+  for (const [name, text] of byBaseName.entries()) {
+    if (!name.endsWith('.json') || text.trim().length <= 4) continue;
+
+    if (/^watched-movies-?\d*\.json$/.test(name)) {
+      for (const row of parseArraySafe(text)) {
+        const m = getOrCreateMovie(row.movie);
+        if (!m) continue;
+        m.completed = true;
+        const ts = typeof row.last_watched_at === 'string' ? row.last_watched_at : undefined;
+        if (ts) {
+          if (!m.lastWatchedAt || ts > m.lastWatchedAt) m.lastWatchedAt = ts;
+          m.runDates.add(ts);
+        }
+      }
+      continue;
+    }
+
+    if (/^ratings-movies-?\d*\.json$/.test(name)) {
+      for (const row of parseArraySafe(text)) {
+        const m = getOrCreateMovie(row.movie);
+        if (!m) continue;
+        const r5 = parseRatingTenToFive(String(row.rating || ''));
+        if (r5) m.userRating = r5;
+        if (!m.lastWatchedAt && typeof row.rated_at === 'string') m.lastWatchedAt = row.rated_at;
+      }
+      continue;
+    }
+
+    if (/^watched-shows-?\d*\.json$/.test(name)) {
+      for (const row of parseArraySafe(text)) {
+        const s = getOrCreateShow(row.show);
+        if (!s) continue;
+        if (typeof row.plays === 'number') s.plays = Math.max(s.plays || 0, row.plays);
+        const ts = typeof row.last_watched_at === 'string' ? row.last_watched_at : undefined;
+        if (ts && (!s.lastWatchedAt || ts > s.lastWatchedAt)) s.lastWatchedAt = ts;
+      }
+      continue;
+    }
+
+    if (/^ratings-shows-?\d*\.json$/.test(name)) {
+      for (const row of parseArraySafe(text)) {
+        const s = getOrCreateShow(row.show);
+        if (!s) continue;
+        const r5 = parseRatingTenToFive(String(row.rating || ''));
+        if (r5) s.userRating = r5;
+        if (!s.lastWatchedAt && typeof row.rated_at === 'string') s.lastWatchedAt = row.rated_at;
+      }
+      continue;
+    }
+
+    if (/^ratings-seasons\.json$/.test(name)) {
+      for (const row of parseArraySafe(text)) {
+        const s = getOrCreateShow(row.show);
+        const seasonObj = row.season as { number?: number } | undefined;
+        const sNum = Number(seasonObj?.number);
+        const r5 = parseRatingTenToFive(String(row.rating || ''));
+        if (s && Number.isInteger(sNum) && sNum >= 1 && r5) {
+          s.seasonRatings[sNum] = r5;
+        }
+      }
+      continue;
+    }
+
+    if (/^ratings-episodes-?\d*\.json$/.test(name)) {
+      for (const row of parseArraySafe(text)) {
+        const s = getOrCreateShow(row.show);
+        const epObj = row.episode as { season?: number; number?: number } | undefined;
+        const sNum = Number(epObj?.season);
+        const eNum = Number(epObj?.number);
+        const r5 = parseRatingTenToFive(String(row.rating || ''));
+        if (s && Number.isInteger(sNum) && sNum >= 1 && Number.isInteger(eNum) && eNum >= 1 && r5) {
+          s.episodeRatings[formatEpisodeKeyCode(sNum, eNum)] = r5;
+        }
+      }
+      continue;
+    }
+
+    if (/^watched-history-?\d*\.json$/.test(name)) {
+      for (const row of parseArraySafe(text)) {
+        const rowType = String(row.type || '').toLowerCase();
+        const watchedAt = typeof row.watched_at === 'string' ? row.watched_at : undefined;
+        if (rowType === 'movie' || (row.movie && !row.episode)) {
+          const m = getOrCreateMovie(row.movie);
+          if (!m) continue;
+          m.completed = true;
+          if (watchedAt) {
+            if (!m.lastWatchedAt || watchedAt > m.lastWatchedAt) m.lastWatchedAt = watchedAt;
+            m.runDates.add(watchedAt);
+          }
+        } else if (rowType === 'episode' || row.episode) {
+          const s = getOrCreateShow(row.show);
+          const epObj = row.episode as { season?: number; number?: number } | undefined;
+          const sNum = Number(epObj?.season);
+          const eNum = Number(epObj?.number);
+          if (s && Number.isInteger(sNum) && sNum >= 1 && Number.isInteger(eNum) && eNum >= 1) {
+            const code = formatEpisodeKeyCode(sNum, eNum);
+            s.episodeCounts[code] = (s.episodeCounts[code] || 0) + 1;
+            if (watchedAt && (!s.episodeFinishedAt[code] || watchedAt > s.episodeFinishedAt[code])) {
+              s.episodeFinishedAt[code] = watchedAt;
+            }
+            if (watchedAt && (!s.lastWatchedAt || watchedAt > s.lastWatchedAt)) {
+              s.lastWatchedAt = watchedAt;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (/^lists-(watchlist|favorites|.*)\.json$/.test(name)) {
+      const isWatchlist = name === 'lists-watchlist.json';
+      for (const row of parseArraySafe(text)) {
+        if (row.movie) {
+          const m = getOrCreateMovie(row.movie);
+          if (m) {
+            const listedAt = typeof row.listed_at === 'string' ? row.listed_at : undefined;
+            if (!m.lastWatchedAt && listedAt) m.lastWatchedAt = listedAt;
+          }
+        } else if (row.show) {
+          const s = getOrCreateShow(row.show);
+          if (s && isWatchlist) s.inWatchlist = true;
+        }
+      }
+    }
+  }
+
+  const candidates: ImportCandidate[] = [];
+  let idx = 0;
+
+  for (const s of showsMap.values()) {
+    idx += 1;
+    const watchedUniqueEps = Object.keys(s.episodeCounts).length;
+    const aired = s.airedEpisodes || 0;
+    const completed =
+      aired > 0
+        ? watchedUniqueEps >= aired || (watchedUniqueEps === 0 && (s.plays || 0) >= aired)
+        : Boolean(s.lastWatchedAt && !s.inWatchlist && watchedUniqueEps === 0 && (s.plays || 0) > 0);
+    const inProgress = !completed && (watchedUniqueEps > 0 || (s.plays || 0) > 0);
+    const isAnime = isLikelyAnimeTitleOrGenres(s.title);
+    const hasEpData = watchedUniqueEps > 0 || Object.keys(s.seasonRatings).length > 0 || Object.keys(s.episodeRatings).length > 0;
+
+    candidates.push({
+      tempId: s.tmdbId ? `trakt-show-${s.tmdbId}` : `trakt-show-${idx}`,
+      kind: 'show',
+      domain: 'watch',
+      mediaType: isAnime ? 'anime' : 'tv',
+      title: s.title,
+      year: s.year,
+      tmdbId: s.tmdbId,
+      tvdbId: s.tvdbId,
+      imdbId: s.imdbId,
+      externalConst: s.imdbId || (s.tmdbId ? `tmdb-${s.tmdbId}` : undefined),
+      genres: [isAnime ? 'Anime' : 'Series'],
+      userRating: s.userRating,
+      completed,
+      inProgress,
+      dateStr: s.lastWatchedAt,
+      overview:
+        watchedUniqueEps > 0
+          ? `${s.title} · ${watchedUniqueEps} episode(s) watched via Trakt.`
+          : `${s.title} · Imported from Trakt.`,
+      pendingShowSync: hasEpData || completed
+        ? {
+            ...(watchedUniqueEps > 0 ? { episodeCounts: s.episodeCounts } : {}),
+            ...(Object.keys(s.episodeFinishedAt).length > 0
+              ? { episodeFinishedAt: s.episodeFinishedAt }
+              : {}),
+            ...(Object.keys(s.episodeRatings).length > 0 ? { episodeRatings: s.episodeRatings } : {}),
+            ...(Object.keys(s.seasonRatings).length > 0 ? { seasonRatings: s.seasonRatings } : {}),
+            ...(completed && watchedUniqueEps === 0 ? { markAllAiredCompleted: true } : {}),
+          }
+        : undefined,
+      mergedSourceCount: watchedUniqueEps > 1 ? watchedUniqueEps : undefined,
+    });
+  }
+
+  for (const m of moviesMap.values()) {
+    idx += 1;
+    const extraRuns = Array.from(m.runDates)
+      .sort()
+      .map((d) => ({ finishedAt: d }));
+    candidates.push({
+      tempId: m.tmdbId ? `trakt-movie-${m.tmdbId}` : `trakt-movie-${idx}`,
+      kind: 'movie',
+      domain: 'watch',
+      mediaType: 'movie',
+      title: m.title,
+      year: m.year,
+      tmdbId: m.tmdbId,
+      imdbId: m.imdbId,
+      externalConst: m.imdbId || (m.tmdbId ? `tmdb-${m.tmdbId}` : undefined),
+      genres: ['Feature Film'],
+      userRating: m.userRating,
+      completed: m.completed,
+      dateStr: m.lastWatchedAt,
+      extraRuns: extraRuns.length > 0 ? extraRuns : undefined,
+      overview: `${m.title} (${m.year}) · Imported from Trakt.`,
+    });
+  }
+
+  if (candidates.length === 0) {
+    return {
+      source: 'unknown',
+      sourceLabel: 'Trakt Export ZIP',
+      candidates: [],
+      skipped: [],
+      error: 'No watched shows, movies, ratings, or watchlist items found inside this ZIP.',
+    };
+  }
+
+  candidates.sort((a, b) => (b.dateStr || '').localeCompare(a.dateStr || ''));
+
+  return {
+    source: 'trakt-zip',
+    sourceLabel: 'Trakt Full Export (.zip)',
+    candidates,
+    skipped: [],
   };
 }
 
@@ -1113,6 +2216,15 @@ function parseJsonImport(rawText: string): ParsedImportBatch {
   const skipped: SkippedImportRow[] = [];
   const seen = new Set<string>();
 
+  const extractIdsObj = (holder: Record<string, unknown> | null) => {
+    const ids = holder?.ids && typeof holder.ids === 'object' ? (holder.ids as Record<string, unknown>) : null;
+    return {
+      tmdbId: typeof ids?.tmdb === 'number' && ids.tmdb > 0 ? ids.tmdb : undefined,
+      tvdbId: typeof ids?.tvdb === 'number' && ids.tvdb > 0 ? ids.tvdb : undefined,
+      imdbId: typeof ids?.imdb === 'string' && /^tt\d+/i.test(ids.imdb) ? ids.imdb.toLowerCase() : undefined,
+    };
+  };
+
   const visit = (node: unknown) => {
     if (Array.isArray(node)) {
       node.forEach(visit);
@@ -1135,40 +2247,59 @@ function parseJsonImport(rawText: string): ParsedImportBatch {
       (movieObj && typeof movieObj.title === 'string' ? movieObj.title : '');
 
     if (showTitle) {
-      const k = `show:${normalizeImportTitle(showTitle)}`;
+      const ids = extractIdsObj(showObj);
+      const k = ids.tmdbId ? `show:tmdb:${ids.tmdbId}` : `show:${normalizeImportTitle(showTitle)}`;
       if (!seen.has(k)) {
         seen.add(k);
         const yearVal = Number(showObj?.year || obj.year) || 2024;
+        const isAnime = isLikelyAnimeTitleOrGenres(showTitle);
         candidates.push({
-          tempId: `json-s-${candidates.length}`,
+          tempId: ids.tmdbId ? `json-s-tmdb-${ids.tmdbId}` : `json-s-${candidates.length}`,
           kind: 'show',
           domain: 'watch',
-          mediaType: 'tv',
+          mediaType: isAnime ? 'anime' : 'tv',
           title: showTitle,
           year: yearVal,
-          genres: ['Series'],
+          tmdbId: ids.tmdbId,
+          tvdbId: ids.tvdbId,
+          imdbId: ids.imdbId,
+          externalConst: ids.imdbId,
+          genres: [isAnime ? 'Anime' : 'Series'],
           userRating: parseRatingTenToFive(String(obj.rating || '')),
           completed: Boolean(obj.completed || obj.last_watched_at),
+          dateStr:
+            (typeof obj.last_watched_at === 'string' && obj.last_watched_at) ||
+            (typeof obj.rated_at === 'string' && obj.rated_at) ||
+            undefined,
         });
       }
       return;
     }
 
     if (movieTitle) {
-      const k = `movie:${normalizeImportTitle(movieTitle)}`;
+      const ids = extractIdsObj(movieObj);
+      const k = ids.tmdbId ? `movie:tmdb:${ids.tmdbId}` : `movie:${normalizeImportTitle(movieTitle)}`;
       if (!seen.has(k)) {
         seen.add(k);
         const yearVal = Number(movieObj?.year || obj.year) || 2024;
         candidates.push({
-          tempId: `json-m-${candidates.length}`,
+          tempId: ids.tmdbId ? `json-m-tmdb-${ids.tmdbId}` : `json-m-${candidates.length}`,
           kind: 'movie',
           domain: 'watch',
           mediaType: 'movie',
           title: movieTitle,
           year: yearVal,
+          tmdbId: ids.tmdbId,
+          imdbId: ids.imdbId,
+          externalConst: ids.imdbId,
           genres: ['Feature Film'],
           userRating: parseRatingTenToFive(String(obj.rating || '')),
-          completed: Boolean(obj.watched_at || obj.plays),
+          completed: Boolean(obj.watched_at || obj.last_watched_at || obj.plays),
+          dateStr:
+            (typeof obj.last_watched_at === 'string' && obj.last_watched_at) ||
+            (typeof obj.watched_at === 'string' && obj.watched_at) ||
+            (typeof obj.rated_at === 'string' && obj.rated_at) ||
+            undefined,
         });
       }
       return;
@@ -1696,10 +2827,10 @@ function parseFinishedLogLine(
   if (parenSeasonMatch) {
     seasonNum = Number(parenSeasonMatch[1]);
     hasExplicitSeason = true;
-    const partMatch = parenSeasonMatch[0].match(/\((part\s+\d+|volume\s+\d+|Fishman Island)\)/i);
-    notes.push(
-      `Season ${seasonNum}${partMatch ? ` · ${partMatch[1]}` : ''}`
-    );
+    const partMatch = parenSeasonMatch[0].match(/\b(part\s+\d+|volume\s+\d+|Fishman Island)\b/i);
+    const colonSub = parenSeasonMatch[0].match(/season\s+\d+\s*:\s*([^)]+)/i);
+    const subNote = partMatch ? partMatch[1] : colonSub ? colonSub[1].trim() : '';
+    notes.push(`Season ${seasonNum}${subNote ? ` · ${subNote}` : ''}`);
     candidateTitle = candidateTitle.replace(parenSeasonMatch[0], '').trim();
     // Also clean leftover subtitle/part parens like "(season 16: Punk Hazard)"
     candidateTitle = candidateTitle.replace(/\s*\([^)]*season[^)]*\)/gi, '').trim();
@@ -2024,6 +3155,7 @@ function consolidateTextLogOccurrences(
       seasonDates: Object.keys(seasonDates).length > 0 ? seasonDates : undefined,
       platformHint: ordered.find((o) => o.platformHint)?.platformHint,
       overview: summaryBits.length > 0 ? summaryBits.join(' · ') : undefined,
+      importNote: allNotes.length > 0 ? allNotes.slice(0, 5).join(' · ') : undefined,
       rowNumber: latest.rowNumber,
     });
   }
@@ -2428,6 +3560,10 @@ export function parseImportFile(rawText: string, fileName = ''): ParsedImportBat
     }
   }
 
+  if (trimmed.startsWith('<') && /<myanimelist>/i.test(trimmed)) {
+    return parseMalXml(trimmed);
+  }
+
   // Detect Google Calendar Schedule/Agenda plain-text exports before CSV parsing
   if (
     /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\s+\d{4},\s+(?:mon|tue|wed|thu|fri|sat|sun)\b/i.test(
@@ -2502,75 +3638,6 @@ export function parseImportFile(rawText: string, fileName = ''): ParsedImportBat
   };
 }
 
-export function canonicalImportReadKey(rawTitle: string): string {
-  let s = rawTitle
-    .toLowerCase()
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/[/\\]/g, ' ');
-
-  const colonIdx = s.indexOf(':');
-  if (colonIdx > 4) {
-    const afterColon = s.slice(colonIdx + 1);
-    const volSuffix = afterColon.match(
-      /\b(?:vol(?:ume)?\.?\s*\d+|book\s+(?:\d+|one|two|three|four|five)|#\d+)\b/i
-    );
-    s = volSuffix ? `${s.slice(0, colonIdx)} ${volSuffix[0]}` : s.slice(0, colonIdx);
-  }
-
-  return s
-    .replace(/\b(?:volume)\b/g, 'vol')
-    .replace(/\bbook\s+one\b/g, ' ')
-    .replace(/\bbook\s+two\b/g, 'vol 2')
-    .replace(/\bbook\s+three\b/g, 'vol 3')
-    .replace(/\bbook\s+four\b/g, 'vol 4')
-    .replace(/\bbook\s+five\b/g, 'vol 5')
-    .replace(/\b(?:vol\.?\s*1|book\s+1)\b/g, ' ')
-    .replace(
-      /\b(?:dc\s+compact(?:\s+comics)?(?:\s+edition)?|compact\s+(?:comics|edition)|omnibus|compendium|complete\s+collection|epic\s+collection|deluxe\s+edition|collector'?s?\s+edition|trade\s+paperback|tpb|tp|hardcover|hc|paperback|box\s+set|edition|printing)\b/g,
-      ' '
-    )
-    .replace(/[:\-–—_.,!?'"]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-export function canonicalComicSeriesBaseKey(rawTitle: string): string {
-  return canonicalImportReadKey(rawTitle)
-    .replace(/\b(?:vol\.?\s*\d+|book\s+\d+|#\d+)\b.*$/i, ' ')
-    .replace(/\bby\s+[a-z0-9\s.&]+$/i, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function inferComicEditionFromTitle(
-  rawTitle: string
-): 'compact' | 'omnibus' | 'hardcover' | 'tpb' | undefined {
-  const lower = rawTitle.toLowerCase();
-  if (/\b(?:dc\s+compact|compact\s+(?:comics|edition))\b/.test(lower)) return 'compact';
-  if (/\bomnibus\b/.test(lower)) return 'omnibus';
-  if (/\b(?:hc|hardcover|deluxe\s+edition|absolute)\b/.test(lower)) return 'hardcover';
-  if (/\b(?:tp|tpb|trade\s+paperback)\b/.test(lower)) return 'tpb';
-  return undefined;
-}
-
-function extractExplicitComicVolNumber(rawTitle: string): number | undefined {
-  const lower = rawTitle.toLowerCase();
-  const wordNums: Record<string, number> = {
-    one: 1,
-    two: 2,
-    three: 3,
-    four: 4,
-    five: 5,
-    six: 6,
-  };
-  const m = lower.match(/\b(?:vol(?:ume)?\.?\s*|book\s+)(\d+|one|two|three|four|five|six)\b/i);
-  if (!m) return undefined;
-  return wordNums[m[1].toLowerCase()] ?? Number(m[1]);
-}
-
 function inferComicPublisher(title: string, explicitCreator?: string): string | undefined {
   if (explicitCreator && explicitCreator !== 'Author') return explicitCreator;
   const t = normalizeFoldLower(title);
@@ -2598,208 +3665,149 @@ export function annotateImportDuplicates(
   candidates: ImportCandidate[],
   state: CueStoreState
 ): ImportCandidate[] {
-  const showByTitle = new Map<string, { id: string; title: string }>();
-  const showByImdb = new Map<string, { id: string; title: string }>();
-  for (const id of state.showOrder) {
-    const s = state.shows[id];
-    if (!s) continue;
-    const norm = normalizeImportTitle(s.title);
-    if (norm && !showByTitle.has(norm)) showByTitle.set(norm, { id, title: s.title });
-    const tt = id.match(/(tt\d{5,12})/i)?.[1]?.toLowerCase();
-    if (tt) showByImdb.set(tt, { id, title: s.title });
-  }
-
-  const movieByTitle = new Map<string, Array<{ id: string; title: string; year: number }>>();
-  const movieByImdb = new Map<string, { id: string; title: string }>();
-  for (const id of state.movieOrder) {
-    const m = state.movies[id];
-    if (!m) continue;
-    const norm = normalizeImportTitle(m.title);
-    if (norm) {
-      const list = movieByTitle.get(norm) || [];
-      list.push({ id, title: m.title, year: m.year || 0 });
-      movieByTitle.set(norm, list);
-    }
-    const tt = id.match(/(tt\d{5,12})/i)?.[1]?.toLowerCase();
-    if (tt) movieByImdb.set(tt, { id, title: m.title });
-  }
-
-  const readByTitle = new Map<string, { id: string; title: string }>();
-  const readByCanonical = new Map<string, { id: string; title: string }>();
-  const readByIsbn = new Map<string, { id: string; title: string }>();
-  const readBySeriesBase = new Map<
-    string,
-    Array<{
-      id: string;
-      title: string;
-      format: ReadItem['format'];
-      comicKind?: 'series' | 'collection';
-      edition?: string;
-      editionTitle?: string;
-      volNum?: number;
-    }>
-  >();
-
-  for (const id of state.readOrder) {
-    const r = state.readItems[id];
-    if (!r) continue;
-    const rp = state.readProgress[id];
-    const norm = normalizeImportTitle(r.title);
-    if (norm && !readByTitle.has(norm)) readByTitle.set(norm, { id, title: r.title });
-    const canon = canonicalImportReadKey(r.title);
-    if (canon && !readByCanonical.has(canon)) readByCanonical.set(canon, { id, title: r.title });
-    const baseKey = canonicalComicSeriesBaseKey(r.title);
-    if (baseKey) {
-      const list = readBySeriesBase.get(baseKey) || [];
-      list.push({
-        id,
-        title: r.title,
-        format: r.format,
-        comicKind: r.comicKind,
-        edition: rp?.edition || inferComicEditionFromTitle(r.title),
-        editionTitle: rp?.editionTitle,
-        volNum: extractExplicitComicVolNumber(r.title),
-      });
-      readBySeriesBase.set(baseKey, list);
-    }
-    const isbnFromField = r.isbn ? extractCleanIsbn(r.isbn) : '';
-    const isbnFromId = extractCleanIsbn(id.match(/(97[89]\d{10}|\d{9}[0-9Xx])/)?.[1] || '');
-    for (const code of [isbnFromField, isbnFromId]) {
-      if (code && !readByIsbn.has(code)) readByIsbn.set(code, { id, title: r.title });
-    }
-  }
-
-  const gameByTitle = new Map<string, { id: string; title: string }>();
-  const gameByImdb = new Map<string, { id: string; title: string }>();
-  for (const id of state.gameOrder) {
-    const g = state.games[id];
-    if (!g) continue;
-    const norm = normalizeImportTitle(g.title);
-    if (norm && !gameByTitle.has(norm)) gameByTitle.set(norm, { id, title: g.title });
-    const tt = id.match(/(tt\d{5,12})/i)?.[1]?.toLowerCase();
-    if (tt) gameByImdb.set(tt, { id, title: g.title });
-  }
-
   return candidates.map((c) => {
-    const ext = c.externalConst?.toLowerCase();
-    const cNorm = normalizeImportTitle(c.title);
-
-    if (ext) {
-      const idMatch = showByImdb.get(ext) || movieByImdb.get(ext) || gameByImdb.get(ext);
-      if (idMatch) {
-        return { ...c, existingId: idMatch.id, existingTitle: idMatch.title };
-      }
-      if (c.kind === 'read') {
-        const candIsbn = extractCleanIsbn(c.externalConst || '');
-        const isbnMatch = candIsbn ? readByIsbn.get(candIsbn) : undefined;
-        if (isbnMatch) {
-          return { ...c, existingId: isbnMatch.id, existingTitle: isbnMatch.title };
-        }
-      }
-    }
-
-    if (c.needsResolution) return c;
-
-    if (c.kind === 'show') {
-      const match = showByTitle.get(cNorm);
-      return match ? { ...c, existingId: match.id, existingTitle: match.title } : c;
-    }
-    if (c.kind === 'movie') {
-      const list = movieByTitle.get(cNorm) || [];
-      const match = list.find((m) => Math.abs((m.year || c.year) - c.year) <= 2);
-      return match ? { ...c, existingId: match.id, existingTitle: match.title } : c;
-    }
-    if (c.kind === 'read') {
-      const directMatch =
-        readByTitle.get(cNorm) || readByCanonical.get(canonicalImportReadKey(c.title));
-      if (directMatch) {
-        return { ...c, existingId: directMatch.id, existingTitle: directMatch.title };
-      }
-      if (c.mediaType === 'comic') {
-        const baseKey = canonicalComicSeriesBaseKey(c.title);
-        const candEdition = inferComicEditionFromTitle(c.title);
-        const candVol = extractExplicitComicVolNumber(c.title);
-        const baseMatches = readBySeriesBase.get(baseKey) || [];
-        const matched = baseMatches.find((existing) => {
-          if (existing.format !== 'comic') return false;
-          // Exact same edition type (e.g. DC Compact TPB in library vs DC Compact Comics Edition TP in import)
-          if (candEdition && existing.edition === candEdition) {
-            return !candVol || !existing.volNum || candVol === existing.volNum;
-          }
-          // Single-edition / Book One / Vol. 1 trade matches the parent comic series in library (not Vol. 2+ or Omnibus)
-          const isSingleBookOrVol1 = (!candVol || candVol === 1) && candEdition !== 'omnibus';
-          if (isSingleBookOrVol1 && existing.comicKind === 'series') {
-            return true;
-          }
-          return false;
-        });
-        if (matched) {
-          return { ...c, existingId: matched.id, existingTitle: matched.title };
-        }
-      }
+    if (c.needsResolution && !c.externalConst && !c.imdbId && !c.tmdbId && !c.malId) {
       return c;
     }
-    const match = gameByTitle.get(cNorm);
-    return match ? { ...c, existingId: match.id, existingTitle: match.title } : c;
+
+    if (c.kind === 'show') {
+      const existingId = findMatchingShowId(state, {
+        id: c.tmdbId ? `tmdb-tv-${c.tmdbId}` : undefined,
+        tmdbId: c.tmdbId,
+        imdbId: c.imdbId || (c.externalConst && /^tt\d+/i.test(c.externalConst) ? c.externalConst : undefined),
+        malId: c.malId,
+        anilistId: c.anilistId,
+        title: c.title,
+        year: c.year,
+      });
+      return existingId &&
+        state.shows[existingId] &&
+        Boolean(state.showProgress[existingId]?.bookmarked)
+        ? { ...c, existingId, existingTitle: state.shows[existingId].title }
+        : c;
+    }
+
+    if (c.kind === 'movie') {
+      const existingId = findMatchingMovieId(state, {
+        id: c.tmdbId ? `tmdb-movie-${c.tmdbId}` : undefined,
+        tmdbId: c.tmdbId,
+        imdbId: c.imdbId || (c.externalConst && /^tt\d+/i.test(c.externalConst) ? c.externalConst : undefined),
+        title: c.title,
+        year: c.year,
+      });
+      return existingId &&
+        state.movies[existingId] &&
+        Boolean(state.movieProgress[existingId])
+        ? { ...c, existingId, existingTitle: state.movies[existingId].title }
+        : c;
+    }
+
+    if (c.kind === 'read') {
+      const format: ReadItem['format'] =
+        c.mediaType === 'manga' ? 'manga' : c.mediaType === 'comic' ? 'comic' : 'novel';
+      const candIsbn = c.externalConst ? extractCleanIsbn(c.externalConst) : '';
+      const existingId = findMatchingReadId(state, {
+        isbn: candIsbn || undefined,
+        malId: c.malId,
+        anilistId: c.anilistId,
+        format,
+        title: c.title,
+        year: c.year,
+      });
+      return existingId &&
+        state.readItems[existingId] &&
+        Boolean(state.readProgress[existingId]?.bookmarked)
+        ? { ...c, existingId, existingTitle: state.readItems[existingId].title }
+        : c;
+    }
+
+    const existingId = findMatchingGameId(state, {
+      imdbId: c.imdbId || (c.externalConst && /^tt\d+/i.test(c.externalConst) ? c.externalConst : undefined),
+      title: c.title,
+      year: c.year,
+    });
+    return existingId &&
+      state.games[existingId] &&
+      Boolean(state.gameProgress[existingId]?.bookmarked)
+      ? { ...c, existingId, existingTitle: state.games[existingId].title }
+      : c;
   });
 }
 
 export function buildFallbackShow(c: ImportCandidate): Show {
-  const id = slugifyImportId('imp-show', c.title, c.externalConst);
+  const id = c.tmdbId
+    ? `tmdb-tv-${c.tmdbId}`
+    : slugifyImportId('imp-show', c.title, c.externalConst);
   const runtime = c.runtime || 45;
   const poster = c.posterUrl || '';
-  const baseGenres = c.genres.length > 0 ? [...c.genres] : [c.mediaType === 'anime' ? 'Anime' : 'Drama'];
-  if (c.mediaType === 'anime' && !baseGenres.some((g) => g.toLowerCase() === 'anime')) {
+  const finalMediaType: 'tv' | 'anime' = c.mediaType === 'anime' ? 'anime' : 'tv';
+  const baseGenres = c.genres.length > 0 ? [...c.genres] : [finalMediaType === 'anime' ? 'Anime' : 'Drama'];
+  if (finalMediaType === 'anime' && !baseGenres.some((g) => g.toLowerCase() === 'anime')) {
     baseGenres.unshift('Anime');
   }
-  const seasonNums = c.seasonDates
-    ? Object.keys(c.seasonDates)
-        .map(Number)
-        .filter((n) => Number.isFinite(n) && n >= 1)
-    : [];
+  const seasonNums = [
+    ...(c.seasonDates ? Object.keys(c.seasonDates).map(Number) : []),
+    ...(c.pendingShowSync?.seasonWatchedCounts
+      ? Object.keys(c.pendingShowSync.seasonWatchedCounts).map(Number)
+      : []),
+    ...(c.pendingShowSync?.seasonRatings
+      ? Object.keys(c.pendingShowSync.seasonRatings).map(Number)
+      : []),
+  ].filter((n) => Number.isFinite(n) && n >= 1);
   const maxSeason = seasonNums.length > 0 ? Math.max(...seasonNums) : 1;
   const seasons = Array.from({ length: maxSeason }, (_, idx) => {
     const sNum = idx + 1;
     const airIso = c.seasonDates?.[sNum]?.slice(0, 10) || `${c.year}-01-01`;
+    const epTotalForSeason = Math.max(1, c.pendingShowSync?.seasonWatchedCounts?.[sNum] || 1);
     return {
       number: sNum,
-      episodes: [
-        {
-          id: `${id}-s${sNum}e1`,
-          season: sNum,
-          number: 1,
-          title: 'Episode 1',
-          airdate: airIso,
-          runtime,
-          stillUrl: poster,
-          overview: '',
-        },
-      ],
+      episodes: Array.from({ length: epTotalForSeason }, (_, epIdx) => ({
+        id: `${id}-s${sNum}e${epIdx + 1}`,
+        season: sNum,
+        number: epIdx + 1,
+        title: `Episode ${epIdx + 1}`,
+        airdate: airIso,
+        runtime,
+        stillUrl: poster,
+        overview: '',
+      })),
     };
   });
   return {
     id,
+    ...(c.tmdbId ? { tmdbId: c.tmdbId } : {}),
+    ...(c.tvdbId ? { tvdbId: c.tvdbId } : {}),
+    ...(c.imdbId ? { imdbId: c.imdbId } : {}),
+    ...(c.malId ? { malId: c.malId } : {}),
+    ...(c.anilistId ? { anilistId: c.anilistId } : {}),
+    importPendingHydration: true,
+    ...(c.pendingShowSync ? { importSync: c.pendingShowSync } : {}),
     title: c.title,
     year: c.year,
     genres: baseGenres,
     rating: c.communityRating || 7.8,
-    mediaType: 'tv',
+    mediaType: finalMediaType,
     posterUrl: poster,
     backdropUrl: poster,
     overview: c.overview || `${c.title} (${c.year}).`,
     runtimeAvg: runtime,
     network: 'Streaming',
-    totalEpisodes: seasons.length,
+    totalEpisodes: seasons.reduce((acc, s) => acc + s.episodes.length, 0),
     seasons,
     cast: [],
   };
 }
 
 export function buildFallbackMovie(c: ImportCandidate): Movie {
-  const id = slugifyImportId('imp-movie', c.title, c.externalConst);
+  const id = c.tmdbId
+    ? `tmdb-movie-${c.tmdbId}`
+    : slugifyImportId('imp-movie', c.title, c.externalConst);
   const poster = c.posterUrl || '';
   return {
     id,
+    ...(c.tmdbId ? { tmdbId: c.tmdbId } : {}),
+    ...(c.imdbId ? { imdbId: c.imdbId } : {}),
+    importPendingHydration: true,
     title: c.title,
     year: c.year,
     genres: c.genres.length > 0 ? c.genres : ['Feature Film'],
@@ -2835,7 +3843,12 @@ export function buildFallbackReadItem(c: ImportCandidate): ReadItem {
     creator: resolvedCreator,
     year: c.year,
     totalUnits,
+    totalUnitsSource: c.totalUnits && c.malId ? 'api' : 'estimated',
     baseTotalUnits: totalUnits,
+    ...(c.malId ? { malId: c.malId } : {}),
+    ...(c.anilistId ? { anilistId: c.anilistId } : {}),
+    importPendingHydration: true,
+    ...(c.pendingReadSync ? { importSync: c.pendingReadSync } : {}),
     genres: c.genres.length > 0 ? c.genres : [format === 'comic' ? 'Comics' : 'Fiction'],
     rating: c.communityRating ? Number((c.communityRating / 2).toFixed(1)) : 4.3,
     coverUrl: cover,
@@ -2856,6 +3869,8 @@ export function buildFallbackGameItem(c: ImportCandidate): GameItem {
     : ['PC', 'PS5'];
   return {
     id,
+    ...(c.imdbId ? { imdbId: c.imdbId } : {}),
+    importPendingHydration: true,
     title: c.title,
     developer: c.creator || 'Studio',
     year: c.year,

@@ -17,9 +17,11 @@ import {
   buildFallbackPreparedEntry,
   enrichImportCandidate,
   resolveImdbIdsBatch,
+  resolveMalIdsBatch,
 } from '../services/mediaApi';
 import { useCueStore } from '../store/useCueStore';
 import { RecentImportsList } from './RecentImportsList';
+import { readUploadedImportFile } from '../utils/importArchive';
 import {
   annotateImportDuplicates,
   applyResolvedImdbBatch,
@@ -55,6 +57,7 @@ export function SmartImportModal() {
   const [showSkipped, setShowSkipped] = useState(false);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [readingFile, setReadingFile] = useState(false);
   const [progressCount, setProgressCount] = useState<{ done: number; total: number }>({
     done: 0,
     total: 0,
@@ -284,11 +287,50 @@ export function SmartImportModal() {
     setVisibleCount(60);
   };
 
-  const runParse = (text: string, name = '') => {
-    setRawInput(text);
+  const enrichMalBatch = async (targetBatch: ParsedImportBatch) => {
+    const malType = targetBatch.source === 'mal-manga-xml' ? 'MANGA' : 'ANIME';
+    const malIds = Array.from(
+      new Set(
+        targetBatch.candidates
+          .map((c) => c.malId)
+          .filter((n): n is number => Boolean(n && n > 0))
+      )
+    ).slice(0, 250);
+    if (malIds.length === 0) return;
+
+    const malMap = await resolveMalIdsBatch(malIds, malType);
+    if (Object.keys(malMap).length === 0) return;
+
+    setParsed((prev) => {
+      if (!prev || prev.source !== targetBatch.source) return prev;
+      return {
+        ...prev,
+        candidates: prev.candidates.map((c) => {
+          const hit = c.malId ? malMap[c.malId] : undefined;
+          if (!hit) return c;
+          const cleanTitle =
+            c.kind === 'show' && (c.mergedSourceCount || 1) > 1
+              ? hit.title.replace(/\s*(?:season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|II|III)$/i, '').trim() || c.title
+              : hit.title || c.title;
+          return {
+            ...c,
+            title: cleanTitle,
+            year: hit.year || c.year,
+            anilistId: hit.anilistId,
+            posterUrl: hit.posterUrl || c.posterUrl,
+            genres: hit.genres.length > 0 ? hit.genres : c.genres,
+            communityRating: hit.rating || c.communityRating,
+            totalUnits: hit.chapters || c.totalUnits,
+            overview: hit.overview || c.overview,
+          };
+        }),
+      };
+    });
+  };
+
+  const applyParsedBatch = (result: ParsedImportBatch, name = '') => {
     setFileName(name);
     resetPreviewControls();
-    const result = parseImportFile(text, name);
     setParsed(result);
     const annotated = annotateImportDuplicates(result.candidates, state);
     const initialSel: Record<string, boolean> = {};
@@ -298,11 +340,22 @@ export function SmartImportModal() {
       }
     }
     setSelectedMap(initialSel);
-    setEnrichArt(result.candidates.length <= 50);
+    setEnrichArt(result.candidates.length <= 25);
 
     if (result.needsIdResolution && result.candidates.length > 0 && result.candidates.length <= 100) {
       void resolvePendingImdbIds(result);
+    } else if (
+      (result.source === 'mal-anime-xml' || result.source === 'mal-manga-xml') &&
+      result.candidates.length > 0
+    ) {
+      void enrichMalBatch(result);
     }
+  };
+
+  const runParse = (text: string, name = '') => {
+    setRawInput(text);
+    const result = parseImportFile(text, name);
+    applyParsedBatch(result, name);
   };
 
   if (!importModalOpen) return null;
@@ -311,14 +364,21 @@ export function SmartImportModal() {
   const dupCount = resolvedCandidates.filter((c) => Boolean(c.existingId)).length;
   const selectedCandidates = resolvedCandidates.filter((c) => selectedMap[c.tempId]);
   const visibleCandidates = filteredPreviewCandidates.slice(0, visibleCount);
-  const busy = importing || resolvingIds;
+  const busy = importing || resolvingIds || readingFile;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const text = await file.text();
-    runParse(text, file.name);
-    e.target.value = '';
+    setReadingFile(true);
+    try {
+      const result = await readUploadedImportFile(file);
+      applyParsedBatch(result, file.name);
+    } catch {
+      showToast('Could not read import file');
+    } finally {
+      setReadingFile(false);
+      e.target.value = '';
+    }
   };
 
   const handleSelectAll = () => {
@@ -451,14 +511,13 @@ export function SmartImportModal() {
             <div className="space-y-4">
               <div className="flex flex-wrap gap-1.5">
                 {[
-                  'IMDb Account Data CSV',
-                  'IMDb Ratings CSV',
-                  'IMDb Watchlist CSV',
-                  'Letterboxd CSV',
+                  'Trakt Full Export ZIP',
+                  'MAL Anime / Manga (.xml.gz)',
+                  'IMDb CSV',
                   'Goodreads CSV',
+                  'Letterboxd CSV',
                   'Comic Geeks CSV',
                   'Finished Log TXT',
-                  'Trakt / TV Time JSON',
                   'Cue Backup JSON',
                 ].map((fmt) => (
                   <span
@@ -472,21 +531,26 @@ export function SmartImportModal() {
 
               <button
                 type="button"
+                disabled={readingFile}
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full rounded-[22px] border border-dashed border-white/20 bg-background hover:border-watch/60 hover:bg-surface-raised/40 p-7 text-center transition-colors"
+                className="w-full rounded-[22px] border border-dashed border-white/20 bg-background hover:border-watch/60 hover:bg-surface-raised/40 p-7 text-center transition-colors disabled:opacity-60"
               >
-                <Upload className="w-7 h-7 text-watch mx-auto mb-2.5" />
+                {readingFile ? (
+                  <Loader2 className="w-7 h-7 text-watch mx-auto mb-2.5 animate-spin" />
+                ) : (
+                  <Upload className="w-7 h-7 text-watch mx-auto mb-2.5" />
+                )}
                 <p className="font-display font-bold text-base text-ink">
-                  Choose CSV, JSON, or TXT file
+                  {readingFile ? 'Reading archive…' : 'Choose ZIP, GZ, CSV, JSON, or TXT file'}
                 </p>
                 <p className="text-xs text-ink-dim mt-1">
-                  IMDb, Letterboxd, Goodreads, Cue backup JSON, or plain-text .txt finished logs (Google Calendar exports, dated lists)
+                  Trakt .zip, MyAnimeList .xml.gz, IMDb, Goodreads, Letterboxd, Comic Geeks, Cue backups, and calendar .txt logs
                 </p>
               </button>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".csv,.json,.txt,.text,text/csv,application/json,text/plain"
+                accept=".csv,.json,.txt,.text,.zip,.gz,.xml,text/csv,application/json,text/plain,application/zip,application/gzip,application/xml,text/xml"
                 className="hidden"
                 onChange={handleFileChange}
               />
@@ -701,13 +765,9 @@ export function SmartImportModal() {
                     />
                     <Sparkles className="w-3 h-3 text-watch" />
                     <span>
-                      {parsed.source === 'goodreads' && resolvedCandidates.length > 50 && !enrichArt
-                        ? 'ISBN covers ready (fast import)'
-                        : parsed.source === 'imdb-account-export' && selectedCandidates.length > 50 && !enrichArt
-                          ? 'Posters fetched (fast import)'
-                          : resolvedCandidates.length > 50 && !enrichArt
-                            ? 'Fast import (artwork loads on open)'
-                            : 'Fetch posters & episodes'}
+                      {!enrichArt
+                        ? 'Instant import + auto-sync recent items in background'
+                        : 'Fetch posters & episodes before importing'}
                     </span>
                   </label>
                 </div>
@@ -957,8 +1017,32 @@ export function SmartImportModal() {
                               )}
                               <span className="text-[11px] text-ink-dim tabular-nums">{c.year}</span>
                               <span className="text-[11px] text-ink-dim">
-                                · {c.completed ? (c.kind === 'read' ? 'Finished' : c.kind === 'game' ? 'Completed' : 'Watched') : 'Watchlist'}
+                                ·{' '}
+                                {c.completed
+                                  ? c.kind === 'read'
+                                    ? 'Finished'
+                                    : c.kind === 'game'
+                                      ? 'Completed'
+                                      : 'Watched'
+                                  : c.inProgress || c.readStatus === 'reading'
+                                    ? c.kind === 'read'
+                                      ? 'Reading'
+                                      : 'Watching'
+                                    : 'Watchlist'}
                               </span>
+                              {c.mergedSourceCount && c.mergedSourceCount > 1 && (
+                                <span className="text-[10px] font-medium px-1.5 py-[1px] rounded bg-white/8 text-ink-dim tabular-nums">
+                                  {c.pendingReadSync?.completedVolumes?.length
+                                    ? `${c.mergedSourceCount} vols grouped`
+                                    : c.pendingReadSync?.completedIssueNumbers?.length
+                                      ? `${c.mergedSourceCount} issues grouped`
+                                      : c.pendingShowSync?.episodeCounts
+                                        ? `${c.mergedSourceCount} eps`
+                                        : c.pendingShowSync?.mergedMalIds?.length
+                                          ? `${c.mergedSourceCount} seasons`
+                                          : `${c.mergedSourceCount} grouped`}
+                                </span>
+                              )}
                               {c.dateStr && (
                                 <span className="text-[10.5px] text-ink-faint tabular-nums">
                                   · {c.dateStr.slice(0, 10)}

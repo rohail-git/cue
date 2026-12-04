@@ -80,7 +80,7 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
     if (!movie) return;
     if (enrichedMovieRef.current.has(movie.id)) return;
 
-    if (movie.tmdbId) {
+    if (movie.tmdbId && !movie.importPendingHydration) {
       const needsEnrich = movie.cast.length === 0 || !movie.trailerUrl;
       if (!needsEnrich) return;
       let cancelled = false;
@@ -96,16 +96,23 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
       };
     }
 
-    if (!movie.posterUrl || movie.cast.length === 0) {
+    if (movie.importPendingHydration || !movie.posterUrl || movie.cast.length === 0) {
       let cancelled = false;
       enrichedMovieRef.current.add(movie.id);
-      enrichMovieStub(movie.title, movie.year, state.settings.tmdbApiKey).then((patch) => {
-        if (cancelled || !patch) return;
+      enrichMovieStub(movie.title, movie.year, state.settings.tmdbApiKey, movie.imdbId).then((patch) => {
+        if (cancelled) return;
+        if (!patch) {
+          if (movie.importPendingHydration) {
+            updateMovieDetails(movie.id, { importPendingHydration: false });
+          }
+          return;
+        }
         updateMovieDetails(movie.id, {
           ...(patch.tmdbId ? { tmdbId: patch.tmdbId } : {}),
+          ...(patch.imdbId && !movie.imdbId ? { imdbId: patch.imdbId } : {}),
           ...(patch.posterUrl && !movie.posterUrl ? { posterUrl: patch.posterUrl } : {}),
           ...(patch.backdropUrl && !movie.backdropUrl ? { backdropUrl: patch.backdropUrl } : {}),
-          ...(patch.overview && (!movie.overview || movie.overview === `${movie.title} (${movie.year}).`)
+          ...(patch.overview && (!movie.overview || movie.overview.startsWith(`${movie.title} (`))
             ? { overview: patch.overview }
             : {}),
           ...(patch.director && (!movie.director || movie.director === 'Feature Film')
@@ -115,6 +122,8 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
           ...(patch.genres?.length && movie.genres.length <= 1 ? { genres: patch.genres } : {}),
           ...(patch.cast?.length && movie.cast.length === 0 ? { cast: patch.cast } : {}),
           ...(patch.trailerUrl && !movie.trailerUrl ? { trailerUrl: patch.trailerUrl } : {}),
+          ...(patch.releaseDate ? { releaseDate: patch.releaseDate } : {}),
+          importPendingHydration: false,
         });
       });
       return () => {

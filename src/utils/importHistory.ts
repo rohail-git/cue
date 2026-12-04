@@ -24,6 +24,7 @@ export interface ImportBatchRecord {
   addedReadIds: string[];
   addedGameIds: string[];
   addedHistoryIds: string[];
+  addedJournalIds?: string[];
   prevReadItems?: Record<string, ReadItem>;
   prevShowProgress?: Record<string, ShowProgress | null>;
   prevMovieProgress?: Record<string, MovieProgress | null>;
@@ -133,6 +134,7 @@ export function rollbackImportRecord(
   const removeReads = new Set(record.addedReadIds);
   const removeGames = new Set(record.addedGameIds);
   const removeHistory = new Set(record.addedHistoryIds);
+  const removeJournals = new Set(record.addedJournalIds || []);
 
   let removedCount = 0;
   const nextShows = { ...state.shows };
@@ -210,6 +212,10 @@ export function rollbackImportRecord(
       removeHistory.size > 0
         ? (state.history || []).filter((h) => !removeHistory.has(h.id))
         : state.history,
+    journalEntries:
+      removeJournals.size > 0
+        ? (state.journalEntries || []).filter((j) => !removeJournals.has(j.id))
+        : state.journalEntries,
   };
 
   return { nextState, removedCount, restoredCount };

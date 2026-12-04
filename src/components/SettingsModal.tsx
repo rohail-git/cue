@@ -47,6 +47,10 @@ export function SettingsModal() {
     recentImports,
     undoImportById,
     dismissImportRecord,
+    hydrationQueue,
+    startBackgroundHydration,
+    pauseBackgroundHydration,
+    resumeBackgroundHydration,
     selectiveReset,
     clearAllData,
     showToast,
@@ -645,6 +649,50 @@ export function SettingsModal() {
                 </button>
               </div>
             </div>
+
+            {(hydrationQueue.remainingPendingCount > 0 ||
+              hydrationQueue.running ||
+              hydrationQueue.paused) && (
+              <div className="rounded-xl bg-background border border-watch/20 p-3 flex items-center justify-between gap-3 flex-wrap">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-ink truncate">
+                    {hydrationQueue.running
+                      ? `Syncing ${hydrationQueue.done} / ${hydrationQueue.total} (${hydrationQueue.currentTitle || 'metadata'})…`
+                      : `${hydrationQueue.remainingPendingCount} imported item${
+                          hydrationQueue.remainingPendingCount === 1 ? '' : 's'
+                        } awaiting full posters & chapters`}
+                  </p>
+                  <p className="text-[10.5px] text-ink-dim">
+                    Items also auto-sync whenever you open them.
+                  </p>
+                </div>
+                {hydrationQueue.running ? (
+                  <button
+                    type="button"
+                    onClick={pauseBackgroundHydration}
+                    className="px-3 py-1 rounded-full bg-surface border border-white/15 text-xs font-semibold text-ink hover:border-white/30"
+                  >
+                    Pause
+                  </button>
+                ) : hydrationQueue.paused ? (
+                  <button
+                    type="button"
+                    onClick={resumeBackgroundHydration}
+                    className="px-3 py-1 rounded-full bg-watch text-[#0E1A1E] text-xs font-semibold"
+                  >
+                    Resume sync
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => startBackgroundHydration()}
+                    className="px-3 py-1 rounded-full bg-watch text-[#0E1A1E] text-xs font-semibold"
+                  >
+                    Sync all now
+                  </button>
+                )}
+              </div>
+            )}
 
             {recentImports.length > 0 && (
               <div className="pt-2 border-t border-white/8">

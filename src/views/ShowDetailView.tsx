@@ -33,7 +33,11 @@ import { FixMediaInfoModal } from '../components/FixMediaInfoModal';
 import { MediaImage } from '../components/MediaImage';
 import { PersonalNotesSection } from '../components/PersonalNotesSection';
 import { HeroRatingCard, RatingControl, SuggestedRatingBanner } from '../components/RatingControl';
-import { fetchAnimeEpisodeDetails, hydrateLiveShow } from '../services/mediaApi';
+import {
+  fetchAnimeEpisodeDetails,
+  hydrateImportedShowStub,
+  hydrateLiveShow,
+} from '../services/mediaApi';
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
 import type { DetailCardMode, Episode, Season } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
@@ -92,6 +96,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
     deleteCompletionRun,
     updateShowEpisodes,
     updateShowMetadata,
+    upgradeShowWithHydratedData,
     showToast,
     addJournalEntry,
     toggleItemInList,
@@ -149,9 +154,42 @@ export function ShowDetailView({ showId }: { showId: string }) {
 
   const enrichedAnimeRef = useRef<Set<string>>(new Set());
   const hydratedSeasonMetaRef = useRef<Set<string>>(new Set());
+  const hydratedStubRef = useRef<Set<string>>(new Set());
+  const [hydratingImportStub, setHydratingImportStub] = useState(false);
   const hasSeasonMeta = Boolean(
     show?.seasons.some((s) => Boolean(s.posterUrl || s.overview || s.airDate))
   );
+
+  // Just-in-Time hydration for imported Show/Anime stubs (resolves episodes, seasons, artwork & replays pending progress)
+  useEffect(() => {
+    if (!show) return;
+    if (hydratedStubRef.current.has(show.id)) return;
+    const isOneEpPlaceholder =
+      show.seasons.length >= 1 &&
+      show.seasons.every((s) => s.episodes.length === 1 && /^Episode 1$/i.test(s.episodes[0]?.title || ''));
+    const needsStubHydration =
+      Boolean(show.importPendingHydration) ||
+      (show.id.startsWith('imp-show-') && !show.tmdbId && !show.tvmazeId) ||
+      (isOneEpPlaceholder && !show.posterUrl);
+    if (!needsStubHydration) return;
+
+    hydratedStubRef.current.add(show.id);
+    let cancelled = false;
+    setHydratingImportStub(true);
+    hydrateImportedShowStub(show, state.settings.tmdbApiKey)
+      .then((fresh) => {
+        if (cancelled) return;
+        if (fresh) {
+          upgradeShowWithHydratedData(show.id, fresh);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setHydratingImportStub(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [show, state.settings.tmdbApiKey, upgradeShowWithHydratedData]);
 
   useEffect(() => {
     if (!show || !show.anilistId || show.seasons.length > 1) return;
@@ -776,6 +814,12 @@ export function ShowDetailView({ showId }: { showId: string }) {
         </div>
 
         <DetailModeToggle mode={detailMode} onChange={handleDetailModeChange} />
+        {hydratingImportStub && (
+          <div className="mb-3 flex items-center gap-1.5 text-[11px] font-medium text-watch">
+            <span className="inline-block w-2 h-2 rounded-full bg-watch animate-pulse" />
+            <span>Syncing episodes, seasons &amp; artwork…</span>
+          </div>
+        )}
 
         <div key={detailMode} data-detail-mode={detailMode} className="animate-detail-flip">
           {detailMode === 'simple' ? (

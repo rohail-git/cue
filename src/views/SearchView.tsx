@@ -35,6 +35,10 @@ import {
 } from '../services/mediaApi';
 import { useCueStore } from '../store/useCueStore';
 import { resolveComicEditionCover } from '../utils/editions';
+import {
+  findAnyStoredIdForLiveResult,
+  findMatchingLibraryIdForLiveResult,
+} from '../utils/libraryIdentity';
 import { cleanDisplayGenres } from '../utils/stats';
 
 type DiscoverScope = 'all' | 'watch' | 'read' | 'play';
@@ -118,6 +122,10 @@ export function SearchView({
     addLiveMovieToStore,
     addLiveReadToStore,
     updateReadEditionCovers,
+    upgradeShowWithHydratedData,
+    upgradeReadWithHydratedData,
+    updateMovieDetails,
+    updateGameMetadata,
     addLiveGameToStore,
     toggleShowBookmark,
     toggleMovieWatchlist,
@@ -466,21 +474,53 @@ export function SearchView({
   }, [liveResults, localMatches, scope]);
 
   const isLiveItemInLibrary = (item: LiveSearchResult): boolean => {
-    if (item.kind === 'show') return Boolean(state.showProgress[item.id]?.bookmarked);
-    if (item.kind === 'movie') return Boolean(state.movieProgress[item.id]);
-    if (item.kind === 'read') return Boolean(state.readProgress[item.id]?.bookmarked);
-    return Boolean(state.gameProgress[item.id]?.bookmarked);
+    return Boolean(findMatchingLibraryIdForLiveResult(state, item));
   };
 
   const handleOpenLiveResult = async (item: LiveSearchResult, andAdd = false) => {
     if (!andAdd && !subView) {
       sessionSearchState.scrollY = window.scrollY;
     }
+
+    const existingId = findAnyStoredIdForLiveResult(state, item);
+
     if (item.kind === 'movie') {
-      if (andAdd && state.movieProgress[item.id]) {
-        toggleMovieWatchlist(item.id);
+      const targetId = existingId;
+      if (targetId && state.movies[targetId]) {
+        if (andAdd) {
+          if (state.movieProgress[targetId]) {
+            toggleMovieWatchlist(targetId);
+          } else {
+            addLiveMovieToStore(state.movies[targetId], 'watchlist', true);
+          }
+          return;
+        }
+        const existingMovie = state.movies[targetId];
+        if (existingMovie.importPendingHydration || targetId.startsWith('imp-movie-')) {
+          const liveMovie = hydrateLiveMovie(item);
+          updateMovieDetails(targetId, {
+            ...(liveMovie.tmdbId && !existingMovie.tmdbId ? { tmdbId: liveMovie.tmdbId } : {}),
+            ...(liveMovie.itunesId && !existingMovie.itunesId ? { itunesId: liveMovie.itunesId } : {}),
+            posterUrl: liveMovie.posterUrl || existingMovie.posterUrl,
+            backdropUrl: liveMovie.backdropUrl || existingMovie.backdropUrl,
+            overview:
+              existingMovie.overview &&
+              !existingMovie.overview.startsWith(`${existingMovie.title} (`)
+                ? existingMovie.overview
+                : liveMovie.overview,
+            director:
+              existingMovie.director && existingMovie.director !== 'Feature Film'
+                ? existingMovie.director
+                : liveMovie.director,
+            runtime: liveMovie.runtime || existingMovie.runtime,
+            genres: liveMovie.genres.length > 0 ? liveMovie.genres : existingMovie.genres,
+            importPendingHydration: false,
+          });
+        }
+        pushRoute({ view: 'movie-detail', movieId: targetId });
         return;
       }
+
       const movie = hydrateLiveMovie(item);
       if (andAdd) {
         addLiveMovieToStore(state.movies[movie.id] || movie, 'watchlist', true);
@@ -492,10 +532,62 @@ export function SearchView({
     }
 
     if (item.kind === 'read') {
-      if (andAdd && state.readProgress[item.id]?.bookmarked) {
-        toggleReadBookmark(item.id);
+      const targetId = existingId;
+      if (targetId && state.readItems[targetId]) {
+        if (andAdd) {
+          if (state.readProgress[targetId]?.bookmarked) {
+            toggleReadBookmark(targetId);
+          } else {
+            addLiveReadToStore(state.readItems[targetId], 'want_to_read', true);
+          }
+          return;
+        }
+        const existingRead = state.readItems[targetId];
+        const liveRead = hydrateLiveReadItem(item);
+        if (existingRead.importPendingHydration || targetId.startsWith('imp-read-')) {
+          upgradeReadWithHydratedData(targetId, {
+            coverUrl: liveRead.coverUrl || existingRead.coverUrl,
+            backdropUrl: liveRead.backdropUrl || existingRead.backdropUrl,
+            overview:
+              existingRead.overview && !existingRead.overview.includes('· Published by ')
+                ? existingRead.overview
+                : liveRead.overview,
+            creator:
+              existingRead.creator && existingRead.creator !== 'Author'
+                ? existingRead.creator
+                : liveRead.creator,
+            genres: liveRead.genres.length > 0 ? liveRead.genres : existingRead.genres,
+            ...(liveRead.totalUnits &&
+            existingRead.totalUnitsSource === 'estimated' &&
+            liveRead.totalUnitsSource === 'api'
+              ? { totalUnits: liveRead.totalUnits, totalUnitsSource: 'api' }
+              : {}),
+            ...(liveRead.isbn && !existingRead.isbn ? { isbn: liveRead.isbn } : {}),
+            ...(liveRead.anilistId && !existingRead.anilistId
+              ? { anilistId: liveRead.anilistId }
+              : {}),
+            ...(liveRead.openLibraryKey && !existingRead.openLibraryKey
+              ? { openLibraryKey: liveRead.openLibraryKey }
+              : {}),
+            ...(liveRead.editionCovers ? { editionCovers: liveRead.editionCovers } : {}),
+            ...(liveRead.editionIssueCounts
+              ? { editionIssueCounts: liveRead.editionIssueCounts }
+              : {}),
+            ...(liveRead.editionVariants ? { editionVariants: liveRead.editionVariants } : {}),
+          });
+        } else {
+          updateReadEditionCovers(
+            targetId,
+            liveRead.editionCovers || {},
+            liveRead.title,
+            liveRead.editionIssueCounts,
+            liveRead.editionVariants
+          );
+        }
+        pushRoute({ view: 'read-detail', readId: targetId });
         return;
       }
+
       const readItem = hydrateLiveReadItem(item);
       if (!state.readItems[readItem.id]) {
         addLiveReadToStore(readItem, 'want_to_read', andAdd);
@@ -516,10 +608,43 @@ export function SearchView({
     }
 
     if (item.kind === 'game') {
-      if (andAdd && state.gameProgress[item.id]?.bookmarked) {
-        toggleGameBookmark(item.id);
+      const targetId = existingId;
+      if (targetId && state.games[targetId]) {
+        if (andAdd) {
+          if (state.gameProgress[targetId]?.bookmarked) {
+            toggleGameBookmark(targetId);
+          } else {
+            addLiveGameToStore(state.games[targetId], 'backlog', true);
+          }
+          return;
+        }
+        const existingGame = state.games[targetId];
+        if (existingGame.importPendingHydration || targetId.startsWith('imp-game-')) {
+          const liveGame = hydrateLiveGameItem(item);
+          updateGameMetadata(targetId, {
+            coverUrl: liveGame.coverUrl || existingGame.coverUrl,
+            backdropUrl: liveGame.backdropUrl || existingGame.backdropUrl,
+            developer:
+              existingGame.developer && existingGame.developer !== 'Studio'
+                ? existingGame.developer
+                : liveGame.developer,
+            overview:
+              existingGame.overview && !existingGame.overview.startsWith(`${existingGame.title} (`)
+                ? existingGame.overview
+                : liveGame.overview,
+            genres: liveGame.genres.length > 0 ? liveGame.genres : existingGame.genres,
+            platforms: liveGame.platforms.length > 0 ? liveGame.platforms : existingGame.platforms,
+            ...(liveGame.igdbId && !existingGame.igdbId ? { igdbId: liveGame.igdbId } : {}),
+            ...(liveGame.steamAppId && !existingGame.steamAppId
+              ? { steamAppId: liveGame.steamAppId }
+              : {}),
+            importPendingHydration: false,
+          });
+        }
+        pushRoute({ view: 'game-detail', gameId: targetId });
         return;
       }
+
       const game = hydrateLiveGameItem(item);
       if (!state.games[game.id]) {
         addLiveGameToStore(game, 'backlog', andAdd);
@@ -530,16 +655,27 @@ export function SearchView({
       return;
     }
 
-    if (andAdd && state.showProgress[item.id]?.bookmarked) {
-      toggleShowBookmark(item.id);
-      return;
-    }
-    if (state.shows[item.id]) {
+    const showTargetId = existingId;
+    if (showTargetId && state.shows[showTargetId]) {
       if (andAdd) {
-        addLiveShowToStore(state.shows[item.id], true);
-      } else {
-        pushRoute({ view: 'show-detail', showId: item.id });
+        if (state.showProgress[showTargetId]?.bookmarked) {
+          toggleShowBookmark(showTargetId);
+        } else {
+          addLiveShowToStore(state.shows[showTargetId], true);
+        }
+        return;
       }
+      const existingShow = state.shows[showTargetId];
+      if (existingShow.importPendingHydration || showTargetId.startsWith('imp-show-')) {
+        setHydratingId(item.id);
+        try {
+          const fresh = await hydrateLiveShow(item, state.settings.tmdbApiKey);
+          upgradeShowWithHydratedData(showTargetId, fresh);
+        } finally {
+          setHydratingId(null);
+        }
+      }
+      pushRoute({ view: 'show-detail', showId: showTargetId });
       return;
     }
 

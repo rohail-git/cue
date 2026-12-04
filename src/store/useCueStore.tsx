@@ -1,4 +1,12 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createEmptyState } from '../data/seedState';
 import {
   generateSyncCode,
@@ -9,9 +17,13 @@ import {
 } from '../services/syncApi';
 import {
   COMIC_ISSUE_CACHE_VERSION,
+  enrichGameStub,
+  enrichMovieStub,
   fetchComicCollectionIssues,
   fetchComicSeriesIssues,
   fetchTvmazeEpisodeSchedule,
+  hydrateImportedReadStub,
+  hydrateImportedShowStub,
   hydrateLiveReadItem,
   searchByIsbn,
 } from '../services/mediaApi';
@@ -109,6 +121,11 @@ import {
   rollbackImportRecord,
   saveImportHistory,
 } from '../utils/importHistory';
+import {
+  getPendingHydrationQueue,
+  replayPendingReadImportSync,
+  replayPendingShowImportSync,
+} from '../utils/backgroundHydration';
 import {
   applyAutoRating,
   getGameChaptersAverage,
@@ -492,6 +509,8 @@ interface CueContextValue {
         | 'platforms'
         | 'igdbId'
         | 'steamAppId'
+        | 'imdbId'
+        | 'importPendingHydration'
         | 'franchise'
         | 'rating'
         | 'totalChapters'
@@ -646,6 +665,19 @@ interface CueContextValue {
   undoImportById: (importId: string) => void;
   dismissImportRecord: (importId: string) => void;
   undoLastImport: () => void;
+  upgradeShowWithHydratedData: (showId: string, fresh: Show) => void;
+  upgradeReadWithHydratedData: (readId: string, patch: Partial<ReadItem>) => void;
+  hydrationQueue: {
+    running: boolean;
+    paused: boolean;
+    done: number;
+    total: number;
+    currentTitle?: string;
+    remainingPendingCount: number;
+  };
+  startBackgroundHydration: (limit?: number) => void;
+  pauseBackgroundHydration: () => void;
+  resumeBackgroundHydration: () => void;
   selectiveReset: (scope: 'watch' | 'read' | 'play' | 'all') => void;
   clearAllData: () => void;
 
@@ -762,6 +794,16 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
   const isInitialMountRef = useRef(true);
   const suppressNextPushRef = useRef(false);
   const pushTimerRef = useRef<number | null>(null);
+  const [hydrationState, setHydrationState] = useState<{
+    running: boolean;
+    paused: boolean;
+    done: number;
+    total: number;
+    currentTitle?: string;
+  }>({ running: false, paused: false, done: 0, total: 0 });
+  const hydrationControlRef = useRef<{ cancelled: boolean; limit?: number }>({
+    cancelled: false,
+  });
 
   const route = routeStack[routeStack.length - 1];
   const canGoBack = routeStack.length > 1;
@@ -2063,7 +2105,57 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    []
+    [commitState]
+  );
+
+  const upgradeShowWithHydratedData = useCallback(
+    (showId: string, fresh: Show) => {
+      commitState((prev) => {
+        const existing = prev.shows[showId];
+        if (!existing) return prev;
+        const mergedMediaType: 'tv' | 'anime' =
+          existing.mediaType === 'anime' || fresh.mediaType === 'anime' ? 'anime' : 'tv';
+        const mergedGenres = fresh.genres.length > 0 ? fresh.genres : existing.genres;
+        const upgradedShow: Show = {
+          ...fresh,
+          id: showId,
+          ...(fresh.tmdbId || existing.tmdbId ? { tmdbId: fresh.tmdbId || existing.tmdbId } : {}),
+          ...(fresh.tvmazeId || existing.tvmazeId
+            ? { tvmazeId: fresh.tvmazeId || existing.tvmazeId }
+            : {}),
+          ...(fresh.anilistId || existing.anilistId
+            ? { anilistId: fresh.anilistId || existing.anilistId }
+            : {}),
+          ...(fresh.imdbId || existing.imdbId ? { imdbId: fresh.imdbId || existing.imdbId } : {}),
+          ...(fresh.tvdbId || existing.tvdbId ? { tvdbId: fresh.tvdbId || existing.tvdbId } : {}),
+          ...(fresh.malId || existing.malId ? { malId: fresh.malId || existing.malId } : {}),
+          mediaType: mergedMediaType,
+          genres: mergedGenres,
+          posterUrl: fresh.posterUrl || existing.posterUrl,
+          backdropUrl: fresh.backdropUrl || fresh.posterUrl || existing.backdropUrl,
+          overview: fresh.overview || existing.overview,
+          importPendingHydration: false,
+          importSync: undefined,
+        };
+        const { nextProg, remainingSync } = replayPendingShowImportSync(
+          upgradedShow,
+          prev.showProgress[showId],
+          existing.importSync
+        );
+        if (remainingSync) {
+          upgradedShow.importSync = remainingSync;
+        }
+        return {
+          ...prev,
+          shows: { ...prev.shows, [showId]: upgradedShow },
+          showProgress:
+            nextProg && prev.showProgress[showId]
+              ? { ...prev.showProgress, [showId]: nextProg }
+              : prev.showProgress,
+        };
+      });
+    },
+    [commitState]
   );
 
   const updateShowMetadata = useCallback(
@@ -3172,20 +3264,84 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
             nextTotal !== item.totalUnits && !prog?.edition ? nextTotal : item.baseTotalUnits,
           editionIssueCounts: nextEditionCounts,
         };
+        const { nextProg, remainingSync } = updatedItem.importSync
+          ? replayPendingReadImportSync(updatedItem, prog, updatedItem.importSync, item.totalUnits)
+          : {
+              nextProg:
+                prog && nextTotal !== item.totalUnits
+                  ? normalizeReadProgress(updatedItem, prog.currentUnit, prog, prog.completedUnits)
+                  : prog,
+              remainingSync: undefined,
+            };
+        if (updatedItem.importSync) {
+          updatedItem.importSync = remainingSync;
+        }
         return {
           ...prev,
           readItems: { ...prev.readItems, [readId]: updatedItem },
           readProgress:
-            prog && nextTotal !== item.totalUnits
+            nextProg && prev.readProgress[readId]
               ? {
                   ...prev.readProgress,
-                  [readId]: normalizeReadProgress(updatedItem, prog.currentUnit, prog, prog.completedUnits),
+                  [readId]: nextProg,
                 }
               : prev.readProgress,
         };
       });
     },
     []
+  );
+
+  const upgradeReadWithHydratedData = useCallback(
+    (readId: string, patch: Partial<ReadItem>) => {
+      commitState((prev) => {
+        const item = prev.readItems[readId];
+        if (!item) return prev;
+        const nextTotal =
+          typeof patch.totalUnits === 'number' && patch.totalUnits > 0
+            ? Math.max(1, Math.min(10000, Math.round(patch.totalUnits)))
+            : item.totalUnits;
+        const merged: ReadItem = {
+          ...item,
+          ...patch,
+          id: readId,
+          totalUnits: nextTotal,
+          baseTotalUnits:
+            patch.baseTotalUnits ||
+            (nextTotal !== item.totalUnits && !prev.readProgress[readId]?.edition
+              ? nextTotal
+              : item.baseTotalUnits),
+          importPendingHydration: false,
+        };
+        const { nextProg, remainingSync } = replayPendingReadImportSync(
+          merged,
+          prev.readProgress[readId],
+          merged.importSync,
+          item.totalUnits
+        );
+        merged.importSync = remainingSync;
+
+        let intermediate: CueStoreState = {
+          ...prev,
+          readItems: { ...prev.readItems, [readId]: merged },
+          readProgress:
+            nextProg && prev.readProgress[readId]
+              ? { ...prev.readProgress, [readId]: nextProg }
+              : prev.readProgress,
+        };
+
+        if (merged.format === 'comic' && merged.issueDetails) {
+          const reconciled = reconcileHydratedComicItemWithAtoms(intermediate, readId, merged);
+          intermediate = {
+            ...intermediate,
+            atomicReadUnits: reconciled.atomicReadUnits,
+            readProgress: reconciled.readProgress,
+          };
+        }
+        return intermediate;
+      });
+    },
+    [commitState]
   );
 
   const markReadFinished = useCallback(
@@ -4661,6 +4817,8 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           | 'platforms'
           | 'igdbId'
           | 'steamAppId'
+          | 'imdbId'
+          | 'importPendingHydration'
           | 'franchise'
           | 'rating'
           | 'totalChapters'
@@ -4705,6 +4863,10 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
               ...(patch.platforms?.length ? { platforms: patch.platforms } : {}),
               ...(patch.igdbId ? { igdbId: patch.igdbId } : {}),
               ...(patch.steamAppId ? { steamAppId: patch.steamAppId } : {}),
+              ...(patch.imdbId ? { imdbId: patch.imdbId } : {}),
+              ...(patch.importPendingHydration !== undefined
+                ? { importPendingHydration: patch.importPendingHydration }
+                : {}),
               ...(patch.franchise ? { franchise: patch.franchise } : {}),
               ...(typeof patch.rating === 'number' && patch.rating > 0
                 ? { rating: patch.rating }
@@ -6904,6 +7066,8 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
 
   const undoImportById = useCallback(
     (importId: string) => {
+      hydrationControlRef.current.cancelled = true;
+      setHydrationState({ running: false, paused: false, done: 0, total: 0 });
       const target = recentImportsRef.current.find((r) => r.id === importId);
       if (!target) {
         const fallbackSnapshot = lastPreImportStateRef.current;
@@ -6996,6 +7160,170 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
     [commitImportHistory, showToast, undoImportById]
   );
 
+  const runHydrationLoop = useCallback(
+    async (limit?: number) => {
+      if (hydrationControlRef.current.limit !== undefined && limit === undefined) {
+        hydrationControlRef.current.limit = undefined;
+      }
+      hydrationControlRef.current.cancelled = false;
+      hydrationControlRef.current.limit = limit;
+
+      const fullQueue = getPendingHydrationQueue(stateRef.current);
+      const batch = typeof limit === 'number' ? fullQueue.slice(0, limit) : fullQueue;
+      if (batch.length === 0) {
+        setHydrationState({ running: false, paused: false, done: 0, total: 0 });
+        return;
+      }
+
+      setHydrationState({
+        running: true,
+        paused: false,
+        done: 0,
+        total: batch.length,
+        currentTitle: batch[0]?.title,
+      });
+
+      const CONCURRENCY = 2;
+      let done = 0;
+
+      for (let i = 0; i < batch.length; i += CONCURRENCY) {
+        if (hydrationControlRef.current.cancelled) break;
+        const slice = batch.slice(i, i + CONCURRENCY);
+        setHydrationState((prev) => ({
+          ...prev,
+          running: true,
+          paused: false,
+          currentTitle: slice[0]?.title,
+        }));
+
+        await Promise.all(
+          slice.map(async (task) => {
+            if (hydrationControlRef.current.cancelled) return;
+            const currentState = stateRef.current;
+            const apiKey = currentState.settings.tmdbApiKey;
+            try {
+              if (task.kind === 'show') {
+                const s = currentState.shows[task.id];
+                if (!s || !s.importPendingHydration) return;
+                const fresh = await hydrateImportedShowStub(s, apiKey);
+                if (fresh && !hydrationControlRef.current.cancelled) {
+                  upgradeShowWithHydratedData(task.id, fresh);
+                } else {
+                  commitState((prev) =>
+                    prev.shows[task.id]
+                      ? {
+                          ...prev,
+                          shows: {
+                            ...prev.shows,
+                            [task.id]: { ...prev.shows[task.id], importPendingHydration: false },
+                          },
+                        }
+                      : prev
+                  );
+                }
+              } else if (task.kind === 'movie') {
+                const m = currentState.movies[task.id];
+                if (!m || !m.importPendingHydration) return;
+                const patch = await enrichMovieStub(m.title, m.year, apiKey, m.imdbId);
+                if (!hydrationControlRef.current.cancelled) {
+                  updateMovieDetails(
+                    task.id,
+                    patch
+                      ? {
+                          ...(patch.tmdbId ? { tmdbId: patch.tmdbId } : {}),
+                          ...(patch.imdbId ? { imdbId: patch.imdbId } : {}),
+                          ...(patch.posterUrl ? { posterUrl: patch.posterUrl } : {}),
+                          ...(patch.backdropUrl ? { backdropUrl: patch.backdropUrl } : {}),
+                          ...(patch.overview ? { overview: patch.overview } : {}),
+                          ...(patch.director ? { director: patch.director } : {}),
+                          ...(patch.runtime ? { runtime: patch.runtime } : {}),
+                          ...(patch.genres?.length ? { genres: patch.genres } : {}),
+                          ...(patch.cast?.length ? { cast: patch.cast } : {}),
+                          ...(patch.trailerUrl ? { trailerUrl: patch.trailerUrl } : {}),
+                          ...(patch.releaseDate ? { releaseDate: patch.releaseDate } : {}),
+                          importPendingHydration: false,
+                        }
+                      : { importPendingHydration: false }
+                  );
+                }
+              } else if (task.kind === 'read') {
+                const r = currentState.readItems[task.id];
+                if (!r || !r.importPendingHydration) return;
+                const patch = await hydrateImportedReadStub(r, apiKey);
+                if (!hydrationControlRef.current.cancelled) {
+                  upgradeReadWithHydratedData(
+                    task.id,
+                    patch || { importPendingHydration: false }
+                  );
+                }
+              } else if (task.kind === 'game') {
+                const g = currentState.games[task.id];
+                if (!g || !g.importPendingHydration) return;
+                const patch = await enrichGameStub(g.title, g.year);
+                if (!hydrationControlRef.current.cancelled) {
+                  updateGameMetadata(
+                    task.id,
+                    patch
+                      ? { ...patch, importPendingHydration: false }
+                      : { importPendingHydration: false }
+                  );
+                }
+              }
+            } catch {
+              // skip individual failure gracefully
+            }
+          })
+        );
+
+        done += slice.length;
+        if (!hydrationControlRef.current.cancelled) {
+          setHydrationState((prev) => ({
+            ...prev,
+            done: Math.min(batch.length, done),
+          }));
+        }
+        if (i + CONCURRENCY < batch.length && !hydrationControlRef.current.cancelled) {
+          await new Promise((resolve) => window.setTimeout(resolve, 350));
+        }
+      }
+
+      if (hydrationControlRef.current.cancelled) {
+        setHydrationState((prev) => ({ ...prev, running: false, paused: true }));
+      } else {
+        setHydrationState({ running: false, paused: false, done: 0, total: 0 });
+      }
+    },
+    [
+      commitState,
+      updateGameMetadata,
+      updateMovieDetails,
+      upgradeReadWithHydratedData,
+      upgradeShowWithHydratedData,
+    ]
+  );
+
+  const startBackgroundHydration = useCallback(
+    (limit?: number) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void runHydrationLoop(limit);
+    },
+    [runHydrationLoop]
+  );
+
+  const pauseBackgroundHydration = useCallback(() => {
+    hydrationControlRef.current.cancelled = true;
+    setHydrationState((prev) => (prev.running ? { ...prev, running: false, paused: true } : prev));
+  }, []);
+
+  const resumeBackgroundHydration = useCallback(() => {
+    void runHydrationLoop(hydrationControlRef.current.limit);
+  }, [runHydrationLoop]);
+
+  const remainingPendingCount = useMemo(
+    () => getPendingHydrationQueue(state).length,
+    [state]
+  );
+
   const importSmartBatch = useCallback(
     (
       rawEntries: PreparedImportEntry[],
@@ -7029,6 +7357,10 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
       const newReadIds: string[] = [];
       const newGameIds: string[] = [];
       const historyAdds: HistoryEntry[] = [];
+      const journalAdds: JournalEntry[] = [];
+      const existingJournalSig = new Set(
+        (prev.journalEntries || []).map((j) => `${j.mediaId}::${j.text.trim()}`)
+      );
 
       const prevReadItemsBackup: Record<string, ReadItem> = {};
       const prevShowProgressBackup: Record<string, ShowProgress | null> = {};
@@ -7093,6 +7425,22 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
 
           let changed = false;
           if (c.kind === 'show' && nextShows[existingId]) {
+            const existingShow = nextShows[existingId];
+            if (
+              (c.tmdbId && !existingShow.tmdbId) ||
+              (c.imdbId && !existingShow.imdbId) ||
+              (c.tvdbId && !existingShow.tvdbId) ||
+              (c.malId && !existingShow.malId)
+            ) {
+              nextShows[existingId] = {
+                ...existingShow,
+                ...(c.tmdbId && !existingShow.tmdbId ? { tmdbId: c.tmdbId } : {}),
+                ...(c.imdbId && !existingShow.imdbId ? { imdbId: c.imdbId } : {}),
+                ...(c.tvdbId && !existingShow.tvdbId ? { tvdbId: c.tvdbId } : {}),
+                ...(c.malId && !existingShow.malId ? { malId: c.malId } : {}),
+              };
+              changed = true;
+            }
             const ep = nextShowProgress[existingId];
             if (ep) {
               const patched: ShowProgress = { ...ep };
@@ -7136,6 +7484,15 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
               }
             }
           } else if (c.kind === 'movie' && nextMovies[existingId]) {
+            const existingMovie = nextMovies[existingId];
+            if ((c.tmdbId && !existingMovie.tmdbId) || (c.imdbId && !existingMovie.imdbId)) {
+              nextMovies[existingId] = {
+                ...existingMovie,
+                ...(c.tmdbId && !existingMovie.tmdbId ? { tmdbId: c.tmdbId } : {}),
+                ...(c.imdbId && !existingMovie.imdbId ? { imdbId: c.imdbId } : {}),
+              };
+              changed = true;
+            }
             const mp = nextMovieProgress[existingId];
             const patched = {
               status: mp?.status || 'watchlist',
@@ -7211,14 +7568,25 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
               readItemChanged = true;
             }
             const nextCover = c.posterUrl || entry.read?.coverUrl || '';
-            if (!nextReadItems[existingId].coverUrl && nextCover) {
+            const cleanCandIsbn = entry.read?.isbn || (c.externalConst && /^(?:97[89]\d{10}|\d{9}[0-9Xx])$/.test(c.externalConst) ? c.externalConst : undefined);
+            if (
+              (!nextReadItems[existingId].coverUrl && nextCover) ||
+              (c.malId && !nextReadItems[existingId].malId) ||
+              (cleanCandIsbn && !nextReadItems[existingId].isbn)
+            ) {
               if (!readItemChanged && !prevReadItemsBackup[existingId]) {
                 prevReadItemsBackup[existingId] = prev.readItems[existingId];
               }
               nextReadItems[existingId] = {
                 ...nextReadItems[existingId],
-                coverUrl: nextCover,
-                backdropUrl: nextReadItems[existingId].backdropUrl || nextCover,
+                ...(!nextReadItems[existingId].coverUrl && nextCover
+                  ? {
+                      coverUrl: nextCover,
+                      backdropUrl: nextReadItems[existingId].backdropUrl || nextCover,
+                    }
+                  : {}),
+                ...(c.malId && !nextReadItems[existingId].malId ? { malId: c.malId } : {}),
+                ...(cleanCandIsbn && !nextReadItems[existingId].isbn ? { isbn: cleanCandIsbn } : {}),
               };
               changed = true;
             }
@@ -7268,6 +7636,11 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
               }
             }
           } else if (c.kind === 'game' && nextGames[existingId]) {
+            const existingGame = nextGames[existingId];
+            if (c.imdbId && !existingGame.imdbId) {
+              nextGames[existingId] = { ...existingGame, imdbId: c.imdbId };
+              changed = true;
+            }
             const gp = nextGameProgress[existingId];
             if (gp) {
               const patched = { ...gp };
@@ -7321,7 +7694,42 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           nextShows[sid] = storedShow;
           newShowIds.push(sid);
           const epCounts: Record<string, number> = {};
-          if (c.completed) {
+          const epFinishedAt: Record<string, string> = {};
+          const epRatings: Record<string, number> = {};
+          const seasonRatings: Record<number, number> = {};
+          const seasonRatingSource: Record<number, 'auto' | 'manual'> = {};
+          const seasonFinishedAt: Record<number, string> = { ...(c.seasonDates || {}) };
+
+          const sync = c.pendingShowSync || storedShow.importSync;
+          if (sync?.episodeCounts) {
+            for (const [k, cnt] of Object.entries(sync.episodeCounts)) {
+              epCounts[k] = Math.max(epCounts[k] || 0, cnt);
+            }
+          }
+          if (sync?.episodeFinishedAt) {
+            Object.assign(epFinishedAt, sync.episodeFinishedAt);
+          }
+          if (sync?.episodeRatings) {
+            Object.assign(epRatings, sync.episodeRatings);
+          }
+          if (sync?.seasonRatings) {
+            for (const [sStr, r] of Object.entries(sync.seasonRatings)) {
+              const sNum = Number(sStr);
+              if (Number.isFinite(sNum) && r > 0) {
+                seasonRatings[sNum] = r;
+                seasonRatingSource[sNum] = 'manual';
+              }
+            }
+          }
+          if (sync?.seasonFinishedAt) {
+            for (const [sStr, iso] of Object.entries(sync.seasonFinishedAt)) {
+              const sNum = Number(sStr);
+              if (Number.isFinite(sNum) && iso && !seasonFinishedAt[sNum]) {
+                seasonFinishedAt[sNum] = iso;
+              }
+            }
+          }
+          if (c.completed && Object.keys(epCounts).length === 0) {
             for (const ep of getAllEpisodes(storedShow)) {
               epCounts[getEpisodeKey(ep.season, ep.number)] = 1;
             }
@@ -7329,20 +7737,46 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           const { runs } = c.completed
             ? mergeImportRuns(undefined, c, primaryIso, sid)
             : { runs: [] as CompletionRun[] };
+          const hasAnyEpWatched = Object.values(epCounts).some((n) => n > 0);
+          const showStatus: ShowProgress['status'] = c.completed
+            ? 'finished'
+            : c.inProgress || hasAnyEpWatched
+              ? 'watching'
+              : 'not_started';
           nextShowProgress[sid] = {
-            status: c.completed ? 'finished' : 'not_started',
+            status: showStatus,
             episodeCounts: epCounts,
+            ...(Object.keys(epFinishedAt).length > 0 ? { episodeFinishedAt: epFinishedAt } : {}),
+            ...(Object.keys(epRatings).length > 0 ? { episodeRatings: epRatings } : {}),
+            ...(Object.keys(seasonRatings).length > 0
+              ? { seasonRatings, seasonRatingSource }
+              : {}),
             bookmarked: true,
             notifications: true,
-            lastWatchedAt: c.completed ? primaryIso : undefined,
+            lastWatchedAt: c.completed || c.inProgress || hasAnyEpWatched ? primaryIso : undefined,
             finishedAt: c.completed ? primaryIso : undefined,
             completedRuns: runs.length > 0 ? runs : undefined,
             seasonFinishedAt:
-              c.seasonDates && Object.keys(c.seasonDates).length > 0
-                ? { ...c.seasonDates }
-                : undefined,
+              Object.keys(seasonFinishedAt).length > 0 ? seasonFinishedAt : undefined,
             rating: c.userRating,
           };
+          if (c.importNote) {
+            const sig = `${sid}::${c.importNote.trim()}`;
+            if (!existingJournalSig.has(sig)) {
+              existingJournalSig.add(sig);
+              journalAdds.push({
+                id: `jrn-imp-${sid}-${idx}`,
+                domain: 'watch',
+                mediaKind: 'show',
+                mediaId: sid,
+                mediaTitle: storedShow.title,
+                mediaPoster: storedShow.posterUrl,
+                text: c.importNote.trim(),
+                rating: c.userRating,
+                createdAt: primaryIso || nowIso,
+              });
+            }
+          }
           if (c.completed) {
             historyAdds.push({
               id: `hist-imp-${sid}-${Date.now()}`,
@@ -7373,6 +7807,23 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
             completedRuns: runs.length > 0 ? runs : undefined,
             rating: c.userRating,
           };
+          if (c.importNote) {
+            const sig = `${mid}::${c.importNote.trim()}`;
+            if (!existingJournalSig.has(sig)) {
+              existingJournalSig.add(sig);
+              journalAdds.push({
+                id: `jrn-imp-${mid}-${idx}`,
+                domain: 'watch',
+                mediaKind: 'movie',
+                mediaId: mid,
+                mediaTitle: storedMovie.title,
+                mediaPoster: storedMovie.posterUrl,
+                text: c.importNote.trim(),
+                rating: c.userRating,
+                createdAt: primaryIso || nowIso,
+              });
+            }
+          }
           if (c.completed) {
             historyAdds.push({
               id: `hist-imp-${mid}-${Date.now()}`,
@@ -7394,14 +7845,46 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           nextReadItems[rid] = storedRead;
           newReadIds.push(rid);
           const finished = c.readStatus === 'finished' || c.completed;
-          const reading = c.readStatus === 'reading';
+          const reading = c.readStatus === 'reading' || Boolean(c.inProgress);
           const { runs } = finished
             ? mergeImportRuns(undefined, c, primaryIso, rid)
             : { runs: [] as CompletionRun[] };
+          const readSync = c.pendingReadSync || storedRead.importSync;
+          const unitSet = new Set<number>();
+          if (finished) {
+            for (let u = 1; u <= storedRead.totalUnits; u += 1) unitSet.add(u);
+          } else {
+            if (readSync?.completedChaptersCount) {
+              const cap = Math.min(readSync.completedChaptersCount, storedRead.totalUnits);
+              for (let u = 1; u <= cap; u += 1) unitSet.add(u);
+            }
+            if (readSync?.completedIssueNumbers?.length) {
+              for (const iss of readSync.completedIssueNumbers) {
+                if (iss >= 1) unitSet.add(iss);
+              }
+            }
+            if (unitSet.size === 0 && readSync?.completedVolumes?.length && storedRead.mangaVolumes?.length) {
+              const volSet = new Set(readSync.completedVolumes);
+              for (const mv of storedRead.mangaVolumes) {
+                if (!volSet.has(mv.number)) continue;
+                for (let ch = mv.startChapter; ch <= mv.endChapter; ch += 1) unitSet.add(ch);
+              }
+            }
+            if (unitSet.size === 0 && reading) unitSet.add(1);
+          }
+          const completedUnitsArr = Array.from(unitSet).sort((a, b) => a - b);
+          const curUnit = finished
+            ? storedRead.totalUnits
+            : completedUnitsArr.length > 0
+              ? completedUnitsArr[completedUnitsArr.length - 1]
+              : reading
+                ? 1
+                : 0;
           nextReadProgress[rid] = {
             status: finished ? 'finished' : reading ? 'reading' : 'want_to_read',
-            currentUnit: finished ? storedRead.totalUnits : reading ? 1 : 0,
-            maxCompletedUnit: finished ? storedRead.totalUnits : reading ? 1 : 0,
+            currentUnit: curUnit,
+            ...(completedUnitsArr.length > 0 ? { completedUnits: completedUnitsArr } : {}),
+            maxCompletedUnit: curUnit,
             rereadCount: finished ? Math.max(1, runs.length) : 0,
             bookmarked: true,
             lastReadAt: finished || reading ? primaryIso : undefined,
@@ -7409,6 +7892,23 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
             completedRuns: runs.length > 0 ? runs : undefined,
             rating: c.userRating,
           };
+          if (c.importNote) {
+            const sig = `${rid}::${c.importNote.trim()}`;
+            if (!existingJournalSig.has(sig)) {
+              existingJournalSig.add(sig);
+              journalAdds.push({
+                id: `jrn-imp-${rid}-${idx}`,
+                domain: 'read',
+                mediaKind: storedRead.format,
+                mediaId: rid,
+                mediaTitle: storedRead.title,
+                mediaPoster: storedRead.coverUrl,
+                text: c.importNote.trim(),
+                rating: c.userRating,
+                createdAt: primaryIso || nowIso,
+              });
+            }
+          }
           if (finished) {
             historyAdds.push({
               id: `hist-imp-${rid}-${Date.now()}`,
@@ -7446,6 +7946,23 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
             completedRuns: runs.length > 0 ? runs : undefined,
             rating: c.userRating,
           };
+          if (c.importNote) {
+            const sig = `${gid}::${c.importNote.trim()}`;
+            if (!existingJournalSig.has(sig)) {
+              existingJournalSig.add(sig);
+              journalAdds.push({
+                id: `jrn-imp-${gid}-${idx}`,
+                domain: 'play',
+                mediaKind: 'game',
+                mediaId: gid,
+                mediaTitle: storedGame.title,
+                mediaPoster: storedGame.coverUrl,
+                text: c.importNote.trim(),
+                rating: c.userRating,
+                createdAt: primaryIso || nowIso,
+              });
+            }
+          }
           if (c.completed) {
             historyAdds.push({
               id: `hist-imp-${gid}-${Date.now()}`,
@@ -7485,6 +8002,10 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         readProgress: nextReadProgress,
         gameProgress: nextGameProgress,
         history: trimmedHistory,
+        journalEntries:
+          journalAdds.length > 0
+            ? [...journalAdds, ...(prev.journalEntries || [])]
+            : prev.journalEntries,
       };
 
       // Reconcile any newly imported comics that have hydrated atomic issueDetails
@@ -7526,6 +8047,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           addedReadIds: newReadIds,
           addedGameIds: newGameIds,
           addedHistoryIds: keptHistoryAdds.map((h) => h.id),
+          ...(journalAdds.length > 0 ? { addedJournalIds: journalAdds.map((j) => j.id) } : {}),
           ...(Object.keys(prevReadItemsBackup).length > 0
             ? { prevReadItems: prevReadItemsBackup }
             : {}),
@@ -7557,9 +8079,18 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         { tone: 'undo' }
       );
 
+      const hasPendingHydration =
+        newShowIds.some((id) => nextBatchState.shows[id]?.importPendingHydration) ||
+        newMovieIds.some((id) => nextBatchState.movies[id]?.importPendingHydration) ||
+        newReadIds.some((id) => nextBatchState.readItems[id]?.importPendingHydration) ||
+        newGameIds.some((id) => nextBatchState.games[id]?.importPendingHydration);
+      if (hasPendingHydration) {
+        window.setTimeout(() => startBackgroundHydration(40), 250);
+      }
+
       return { added, updated, skipped };
     },
-    [commitImportHistory, showToast, undoImportById]
+    [commitImportHistory, showToast, startBackgroundHydration, undoImportById]
   );
 
   const autoClassifyReadLibrary = useCallback((): { comics: number; manga: number } => {
@@ -7694,6 +8225,8 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
 
   const selectiveReset = useCallback(
     (scope: 'watch' | 'read' | 'play' | 'all') => {
+      hydrationControlRef.current.cancelled = true;
+      setHydrationState({ running: false, paused: false, done: 0, total: 0 });
       const resetWatchState = (prev: CueStoreState) => {
         const nextShows: Record<string, ShowProgress> = {};
         for (const id of Object.keys(prev.showProgress)) {
@@ -7839,6 +8372,8 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearAllData = useCallback(() => {
+    hydrationControlRef.current.cancelled = true;
+    setHydrationState({ running: false, paused: false, done: 0, total: 0 });
     if (pushTimerRef.current) window.clearTimeout(pushTimerRef.current);
     syncCodeRef.current = null;
     lastSyncedAtRef.current = null;
@@ -8011,6 +8546,15 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         undoImportById,
         dismissImportRecord,
         undoLastImport,
+        upgradeShowWithHydratedData,
+        upgradeReadWithHydratedData,
+        hydrationQueue: {
+          ...hydrationState,
+          remainingPendingCount,
+        },
+        startBackgroundHydration,
+        pauseBackgroundHydration,
+        resumeBackgroundHydration,
         selectiveReset,
         clearAllData,
         syncCode,

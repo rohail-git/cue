@@ -451,6 +451,160 @@ export async function handleTmdbProxyRequest(
     };
   }
 
+  if (action === 'find') {
+    const single = params.get('imdb_id') || '';
+    const batch = params.get('imdb_ids') || '';
+    const rawList = [single, ...batch.split(',')]
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => /^tt\d{5,12}$/.test(s));
+    const uniqueIds = Array.from(new Set(rawList)).slice(0, 20);
+    if (uniqueIds.length === 0) {
+      return {
+        status: 400,
+        body: { configured: true, error: 'Missing valid IMDb ID(s)', results: {} },
+        cacheControl: 'no-store',
+      };
+    }
+
+    const results: Record<
+      string,
+      | {
+          kind: 'movie';
+          tmdbId: number;
+          title: string;
+          year?: number;
+          posterUrl?: string;
+          backdropUrl?: string;
+          overview?: string;
+          rating?: number;
+        }
+      | {
+          kind: 'show';
+          tmdbId: number;
+          title: string;
+          year?: number;
+          posterUrl?: string;
+          backdropUrl?: string;
+          overview?: string;
+          rating?: number;
+          isAnime?: boolean;
+        }
+      | {
+          kind: 'episode';
+          showTmdbId: number;
+          seasonNumber: number;
+          episodeNumber: number;
+          episodeTitle?: string;
+          airDate?: string;
+        }
+      | null
+    > = {};
+
+    const CONCURRENCY = 8;
+    for (let i = 0; i < uniqueIds.length; i += CONCURRENCY) {
+      const slice = uniqueIds.slice(i, i + CONCURRENCY);
+      const settled = await Promise.all(
+        slice.map(async (imdbId) => {
+          const r = await tmdbFetchJson(`/find/${encodeURIComponent(imdbId)}`, credential, {
+            external_source: 'imdb_id',
+            language: 'en-US',
+          });
+          if (!r.ok || !r.data) return [imdbId, null] as const;
+
+          const movieResults = Array.isArray(r.data.movie_results)
+            ? (r.data.movie_results as Array<{
+                id?: number;
+                title?: string;
+                release_date?: string;
+                poster_path?: string;
+                backdrop_path?: string;
+                overview?: string;
+                vote_average?: number;
+              }>)
+            : [];
+          if (movieResults[0]?.id) {
+            const m = movieResults[0];
+            return [
+              imdbId,
+              {
+                kind: 'movie' as const,
+                tmdbId: m.id!,
+                title: m.title || '',
+                year: m.release_date ? Number(m.release_date.slice(0, 4)) || undefined : undefined,
+                posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w500${m.poster_path}` : undefined,
+                backdropUrl: m.backdrop_path
+                  ? `https://image.tmdb.org/t/p/w1280${m.backdrop_path}`
+                  : undefined,
+                overview: m.overview || undefined,
+                rating: typeof m.vote_average === 'number' && m.vote_average > 0 ? Number(m.vote_average.toFixed(1)) : undefined,
+              },
+            ] as const;
+          }
+
+          const tvResults = Array.isArray(r.data.tv_results)
+            ? (r.data.tv_results as TmdbTvResult[])
+            : [];
+          if (tvResults[0]?.id) {
+            const tv = tvResults[0];
+            const genres = Array.isArray(tv.genre_ids) ? tv.genre_ids : [];
+            const isJa = tv.original_language === 'ja' || tv.origin_country?.includes('JP');
+            return [
+              imdbId,
+              {
+                kind: 'show' as const,
+                tmdbId: tv.id,
+                title: tv.name || '',
+                year: tv.first_air_date ? Number(tv.first_air_date.slice(0, 4)) || undefined : undefined,
+                posterUrl: tv.poster_path ? `https://image.tmdb.org/t/p/w500${tv.poster_path}` : undefined,
+                backdropUrl: tv.backdrop_path
+                  ? `https://image.tmdb.org/t/p/w1280${tv.backdrop_path}`
+                  : undefined,
+                overview: tv.overview || undefined,
+                rating: typeof tv.vote_average === 'number' && tv.vote_average > 0 ? Number(tv.vote_average.toFixed(1)) : undefined,
+                isAnime: genres.includes(16) && Boolean(isJa),
+              },
+            ] as const;
+          }
+
+          const epResults = Array.isArray(r.data.tv_episode_results)
+            ? (r.data.tv_episode_results as Array<{
+                show_id?: number;
+                season_number?: number;
+                episode_number?: number;
+                name?: string;
+                air_date?: string;
+              }>)
+            : [];
+          if (epResults[0]?.show_id && epResults[0]?.season_number && epResults[0]?.episode_number) {
+            const ep = epResults[0];
+            return [
+              imdbId,
+              {
+                kind: 'episode' as const,
+                showTmdbId: ep.show_id!,
+                seasonNumber: ep.season_number!,
+                episodeNumber: ep.episode_number!,
+                episodeTitle: ep.name || undefined,
+                airDate: ep.air_date || undefined,
+              },
+            ] as const;
+          }
+
+          return [imdbId, null] as const;
+        })
+      );
+      for (const [id, match] of settled) {
+        results[id] = match;
+      }
+    }
+
+    return {
+      status: 200,
+      body: { configured: true, results },
+      cacheControl: 'public, s-maxage=86400, stale-while-revalidate=604800',
+    };
+  }
+
   return {
     status: 400,
     body: { configured: Boolean(credential), error: 'Unsupported action' },

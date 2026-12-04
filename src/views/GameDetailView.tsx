@@ -189,14 +189,20 @@ export function GameDetailView({ gameId }: { gameId: string }) {
       game.overview.trim() === `${game.title} (${game.year}).` ||
       game.overview.trim() === `${game.title} (${game.year})` ||
       game.overview.endsWith('tracked in your Play log.');
-    if (game.coverUrl && !isStubOverview) return;
+    if (!game.importPendingHydration && game.coverUrl && !isStubOverview) return;
 
     let cancelled = false;
     enrichedGameRef.current.add(game.id);
     setEnrichingGame(true);
     enrichGameStub(game.title, game.year)
       .then((patch) => {
-        if (cancelled || !patch) return;
+        if (cancelled) return;
+        if (!patch) {
+          if (game.importPendingHydration) {
+            updateGameMetadata(game.id, { importPendingHydration: false });
+          }
+          return;
+        }
         updateGameMetadata(game.id, {
           ...(patch.coverUrl && !game.coverUrl ? { coverUrl: patch.coverUrl } : {}),
           ...(patch.backdropUrl && (!game.backdropUrl || game.backdropUrl === game.coverUrl)
@@ -211,6 +217,7 @@ export function GameDetailView({ gameId }: { gameId: string }) {
           ...(patch.igdbId && !game.igdbId ? { igdbId: patch.igdbId } : {}),
           ...(patch.steamAppId && !game.steamAppId ? { steamAppId: patch.steamAppId } : {}),
           ...(patch.franchise && !game.franchise ? { franchise: patch.franchise } : {}),
+          importPendingHydration: false,
         });
       })
       .finally(() => {

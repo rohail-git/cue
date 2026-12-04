@@ -1,3 +1,4 @@
+import { Loader2, Pause } from 'lucide-react';
 import { CatchUpPromptSheet } from './components/CatchUpPromptSheet';
 import { MediaInsightsModal } from './components/MediaInsightsModal';
 import { NavChrome } from './components/NavChrome';
@@ -21,7 +22,14 @@ import { ShowDetailView } from './views/ShowDetailView';
 import { WatchView } from './views/WatchView';
 
 function CueShell() {
-  const { route, toast, dismissToast, catchUpPrompt } = useCueStore();
+  const {
+    route,
+    toast,
+    dismissToast,
+    catchUpPrompt,
+    hydrationQueue,
+    pauseBackgroundHydration,
+  } = useCueStore();
 
   const activeDomain: 'watch' | 'read' | 'play' | 'neutral' =
     route.view === 'watch' ||
@@ -81,6 +89,27 @@ function CueShell() {
     <div data-domain={activeDomain} className="min-h-dvh bg-background text-ink relative">
       <NavChrome />
       <main>{renderView()}</main>
+
+      {hydrationQueue.running && (
+        <div
+          className="fixed bottom-20 md:bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface/95 border border-watch/30 shadow-lg backdrop-blur-md text-xs text-ink"
+          role="status"
+          aria-live="polite"
+        >
+          <Loader2 className="w-3.5 h-3.5 text-watch animate-spin shrink-0" />
+          <span className="tabular-nums truncate max-w-[200px]">
+            Syncing {hydrationQueue.done}/{hydrationQueue.total} imports…
+          </span>
+          <button
+            type="button"
+            onClick={pauseBackgroundHydration}
+            aria-label="Pause background import sync"
+            className="h-5 w-5 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-ink-dim hover:text-ink"
+          >
+            <Pause className="w-3 h-3" />
+          </button>
+        </div>
+      )}
 
       {toast && (
         <ToastBanner

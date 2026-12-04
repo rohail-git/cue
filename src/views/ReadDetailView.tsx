@@ -44,6 +44,7 @@ import {
   fetchOfficialMangaVolumes,
   fetchSingleComicIssueDetail,
   formatDisplayTitle,
+  hydrateImportedReadStub,
 } from '../services/mediaApi';
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
 import type { ChapterGroupMode, DetailCardMode, MangaVolumeMeta } from '../types';
@@ -115,6 +116,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
     patchReadIssueMeta,
     updateReadTotalUnits,
     updateReadMetadata,
+    upgradeReadWithHydratedData,
     updateReadFormat,
     updateSettings,
     resetReadProgress,
@@ -151,6 +153,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
   const [hydratingIssues, setHydratingIssues] = useState(false);
   const [hydratingManga, setHydratingManga] = useState(false);
   const [hydratingVolumes, setHydratingVolumes] = useState(false);
+  const [hydratingImportStub, setHydratingImportStub] = useState(false);
   const [fixModalOpen, setFixModalOpen] = useState(false);
   const [detailMode, setDetailMode] = useState<DetailCardMode>(
     () => sessionDetailModeByReadId.get(readId) || state.settings.detailMode || 'simple'
@@ -164,6 +167,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
   const fetchedSingleIssueRef = useRef<Set<string>>(new Set());
   const fetchedMangaRef = useRef<Set<string>>(new Set());
   const fetchedVolumesRef = useRef<Set<string>>(new Set());
+  const hydratedReadStubRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setDetailMode(sessionDetailModeByReadId.get(readId) || state.settings.detailMode || 'simple');
@@ -460,6 +464,31 @@ export function ReadDetailView({ readId }: { readId: string }) {
     mangaVolumesSyncedAt,
     updateReadMetadata,
   ]);
+
+  // Just-in-Time hydration for imported Read stubs (Novel covers/chapters, Manga volumes, Comic issues)
+  useEffect(() => {
+    if (!item) return;
+    if (hydratedReadStubRef.current.has(item.id)) return;
+    const needsStubHydration =
+      Boolean(item.importPendingHydration) ||
+      (item.id.startsWith('imp-read-') && (!item.coverUrl || item.totalUnitsSource === 'estimated'));
+    if (!needsStubHydration) return;
+
+    hydratedReadStubRef.current.add(item.id);
+    let cancelled = false;
+    setHydratingImportStub(true);
+    hydrateImportedReadStub(item, state.settings.tmdbApiKey)
+      .then((patch) => {
+        if (cancelled) return;
+        upgradeReadWithHydratedData(item.id, patch || { importPendingHydration: false });
+      })
+      .finally(() => {
+        if (!cancelled) setHydratingImportStub(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [item, state.settings.tmdbApiKey, upgradeReadWithHydratedData]);
 
   if (!item) {
     return (
@@ -947,6 +976,12 @@ export function ReadDetailView({ readId }: { readId: string }) {
         </div>
 
         <DetailModeToggle mode={detailMode} onChange={handleDetailModeChange} />
+        {hydratingImportStub && (
+          <div className="mb-3 flex items-center gap-1.5 text-[11px] font-medium text-read">
+            <span className="inline-block w-2 h-2 rounded-full bg-read animate-pulse" />
+            <span>Syncing chapters, volumes &amp; cover…</span>
+          </div>
+        )}
 
         <div key={detailMode} data-detail-mode={detailMode} className="animate-detail-flip">
           {detailMode === 'simple' ? (

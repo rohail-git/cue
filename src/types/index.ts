@@ -118,11 +118,40 @@ export interface Season {
   episodes: Episode[];
 }
 
+export interface PendingShowImportSync {
+  episodeCounts?: Record<string, number>;
+  episodeFinishedAt?: Record<string, string>;
+  episodeRatings?: Record<string, number>;
+  seasonWatchedCounts?: Record<number, number>;
+  seasonRatings?: Record<number, number>;
+  seasonFinishedAt?: Record<number, string>;
+  markAllAiredCompleted?: boolean;
+  mergedMalIds?: number[];
+  pendingImdbEpisodes?: Array<{
+    imdbId: string;
+    title: string;
+    rating?: number;
+    dateStr?: string;
+  }>;
+}
+
+export interface PendingReadImportSync {
+  completedVolumes?: number[];
+  completedChaptersCount?: number;
+  completedIssueNumbers?: number[];
+  markAllCompleted?: boolean;
+}
+
 export interface Show {
   id: string;
   tvmazeId?: number;
   tmdbId?: number;
   anilistId?: number;
+  imdbId?: string;
+  tvdbId?: number;
+  malId?: number;
+  importPendingHydration?: boolean;
+  importSync?: PendingShowImportSync;
   title: string;
   year: number;
   genres: string[];
@@ -143,6 +172,8 @@ export interface Movie {
   id: string;
   itunesId?: number;
   tmdbId?: number;
+  imdbId?: string;
+  importPendingHydration?: boolean;
   title: string;
   year: number;
   genres: string[];
@@ -176,6 +207,11 @@ export interface ReadItem {
   creator: string;
   year: number;
   totalUnits: number;
+  malId?: number;
+  anilistId?: number;
+  openLibraryKey?: string;
+  importPendingHydration?: boolean;
+  importSync?: PendingReadImportSync;
   totalUnitsSource?: 'api' | 'estimated' | 'manual';
   totalUnitsSyncedAt?: string;
   publicationStatus?: 'ongoing' | 'completed' | 'hiatus';
@@ -217,6 +253,8 @@ export interface GameItem {
   id: string;
   steamAppId?: number;
   igdbId?: number;
+  imdbId?: string;
+  importPendingHydration?: boolean;
   title: string;
   developer: string;
   year: number;
