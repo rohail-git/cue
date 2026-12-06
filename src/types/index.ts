@@ -95,6 +95,7 @@ export interface EntityRef {
   canonicalId: string;
   kind: EntityKind;
   name: string;
+  portraitQuery?: string;
   role?: string;
   avatarUrl?: string;
   fallbackAvatarUrl?: string;

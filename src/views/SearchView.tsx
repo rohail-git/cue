@@ -1206,7 +1206,7 @@ export function SearchView({
                             className={
                               isLogo
                                 ? 'w-full h-full object-contain'
-                                : 'w-full h-full object-cover object-top'
+                                : 'w-full h-full object-cover object-[50%_18%]'
                             }
                           />
                         ) : (
@@ -1301,7 +1301,7 @@ export function SearchView({
                               className={
                                 isLogo
                                   ? 'w-full h-full object-contain'
-                                  : 'w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-300'
+                                  : 'w-full h-full object-cover object-[50%_18%] group-hover:scale-[1.03] transition-transform duration-300'
                               }
                             />
                           ) : (

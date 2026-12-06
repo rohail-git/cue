@@ -194,6 +194,12 @@ export function EntityDetailView({ entity }: { entity: EntityRef }) {
 
   const displayAvatar = profile?.avatarUrl || entity.avatarUrl || entity.fallbackAvatarUrl;
   const displaySubtitle = profile?.subtitle || entity.role;
+  const isLogoHeader = Boolean(
+    displayAvatar &&
+      (/igdb\.com\/.*\/t_logo_/i.test(displayAvatar) ||
+        (entity.kind === 'creator' &&
+          (entity.domainHint === 'play' || Boolean(entity.igdbCompanyName))))
+  );
 
   return (
     <div className="min-h-dvh pb-24 bg-background">
@@ -216,12 +222,20 @@ export function EntityDetailView({ entity }: { entity: EntityRef }) {
           </div>
 
           <div className="flex items-center gap-4">
-            <div className="w-16 h-20 sm:w-20 sm:h-24 rounded-2xl overflow-hidden bg-surface border border-white/10 shrink-0 flex items-center justify-center">
+            <div
+              className={`w-16 h-20 sm:w-20 sm:h-24 rounded-2xl overflow-hidden border border-white/10 shrink-0 flex items-center justify-center ${
+                isLogoHeader ? 'bg-white/[0.04] p-2' : 'bg-surface'
+              }`}
+            >
               {displayAvatar ? (
                 <MediaImage
                   src={displayAvatar}
                   alt={entity.name}
-                  className="w-full h-full object-cover"
+                  className={
+                    isLogoHeader
+                      ? 'w-full h-full object-contain'
+                      : 'w-full h-full object-cover object-[50%_18%]'
+                  }
                 />
               ) : (
                 <span className="font-display font-bold text-lg text-ink-dim">

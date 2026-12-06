@@ -10,6 +10,7 @@ import { GET as handleMangaChaptersGet } from './api/manga-chapters.ts'
 import { GET as handleMangaVolumesGet } from './api/manga-volumes.ts'
 import {
   type ComicWikiSlug,
+  fetchComicCharacterPortraitsPayload,
   fetchComicCollectionIssuesPayload,
   fetchComicCreditsPayload,
   fetchComicEntityWorksPayload,
@@ -191,6 +192,21 @@ function comicSeriesDevPlugin(): Plugin {
             const payload = wiki
               ? await fetchComicCreditsPayload(wiki, pageTitle)
               : { characters: [], creators: [] };
+            res.end(JSON.stringify(payload));
+            return;
+          }
+          if (url.searchParams.get('mode') === 'character-portraits') {
+            const namesRaw = (url.searchParams.get('names') || '')
+              .split('|')
+              .map((n) => n.trim())
+              .filter(Boolean);
+            const rawWiki = url.searchParams.get('wiki');
+            const wikiHint =
+              rawWiki === 'dc' || rawWiki === 'marvel' || rawWiki === 'imagecomics'
+                ? rawWiki
+                : undefined;
+            res.setHeader('Cache-Control', 'public, max-age=1800');
+            const payload = await fetchComicCharacterPortraitsPayload(namesRaw, wikiHint);
             res.end(JSON.stringify(payload));
             return;
           }

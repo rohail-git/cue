@@ -49,7 +49,7 @@ export const CHARACTER_ALIASES: CanonicalAliasTarget[] = [
   { slug: 'superman', displayName: 'Superman', aliases: ['superman', 'clark kent', 'kal el'], originDomain: 'read', franchiseQuery: 'Superman', wikiTitle: 'Superman', comicWiki: 'dc' },
   { slug: 'wonder-woman', displayName: 'Wonder Woman', aliases: ['wonder woman', 'diana prince'], originDomain: 'read', franchiseQuery: 'Wonder Woman', wikiTitle: 'Wonder Woman', comicWiki: 'dc' },
   { slug: 'the-flash', displayName: 'The Flash', aliases: ['flash', 'the flash', 'barry allen', 'wally west'], originDomain: 'read', franchiseQuery: 'Flash', wikiTitle: 'Flash (DC Comics character)', comicWiki: 'dc' },
-  { slug: 'green-lantern', displayName: 'Green Lantern', aliases: ['green lantern', 'hal jordan', 'john stewart', 'kyle rayner', 'guy gardner'], originDomain: 'read', franchiseQuery: 'Green Lantern', wikiTitle: 'Green Lantern', comicWiki: 'dc' },
+  { slug: 'green-lantern', displayName: 'Green Lantern', aliases: ['green lantern', 'hal jordan', 'john stewart', 'kyle rayner', 'guy gardner'], originDomain: 'read', franchiseQuery: 'Green Lantern', wikiTitle: 'Hal Jordan', comicWiki: 'dc' },
   { slug: 'joker', displayName: 'The Joker', aliases: ['joker', 'the joker'], originDomain: 'read', franchiseQuery: 'Joker', wikiTitle: 'Joker (character)', comicWiki: 'dc' },
   { slug: 'nightwing', displayName: 'Nightwing', aliases: ['nightwing', 'dick grayson'], originDomain: 'read', franchiseQuery: 'Nightwing', wikiTitle: 'Nightwing', comicWiki: 'dc' },
   { slug: 'iron-man', displayName: 'Iron Man', aliases: ['iron man', 'tony stark'], originDomain: 'read', franchiseQuery: 'Iron Man', wikiTitle: 'Iron Man', comicWiki: 'marvel' },
@@ -230,6 +230,22 @@ export function getEntitySearchAliases(entity: Pick<EntityRef, 'kind' | 'canonic
   return Array.from(out);
 }
 
+const DC_FRANCHISE_RE =
+  /\b(batman|superman|green\s*lantern|the\s*flash|flashpoint|justice\s*league|wonder\s*woman|aquaman|suicide\s*squad|teen\s*titans|joker|shazam|harley\s*quinn|watchmen|sandman|nightwing|green\s*arrow|supergirl|emerald\s*knights|man\s*of\s*steel|dark\s*knight)\b/i;
+const MARVEL_FRANCHISE_RE =
+  /\b(spider-?man|avengers|x-men|iron\s*man|captain\s*america|thor|incredible\s*hulk|she-hulk|daredevil|punisher|deadpool|wolverine|fantastic\s*four|guardians\s*of\s*the\s*galaxy|black\s*panther|doctor\s*strange|venom|ant-man|moon\s*knight|loki|hawkeye|eternals|shang-chi)\b/i;
+const IMAGE_FRANCHISE_RE =
+  /\b(invincible|spawn|walking\s*dead|radiant\s*black|saga|kick-ass)\b/i;
+
+/** Infers the matching comic wiki for movie/show/game titles adapted from comic franchises. */
+export function detectComicWikiHint(title?: string): ComicWikiSlug | undefined {
+  if (!title) return undefined;
+  if (DC_FRANCHISE_RE.test(title)) return 'dc';
+  if (MARVEL_FRANCHISE_RE.test(title)) return 'marvel';
+  if (IMAGE_FRANCHISE_RE.test(title)) return 'imagecomics';
+  return undefined;
+}
+
 /** Creates a canonicalized EntityRef ready for navigation or deduplication. */
 export function createEntityRef(input: {
   kind: EntityKind;
@@ -244,11 +260,18 @@ export function createEntityRef(input: {
   igdbCompanyName?: string;
   comicWiki?: EntityRef['comicWiki'];
 }): EntityRef {
-  const { canonicalId, canonicalName } = buildCanonicalEntityId(input.kind, input.name);
+  const { canonicalId, canonicalName, normKey } = buildCanonicalEntityId(input.kind, input.name);
+  const rawDisplay = stripEntityDisplayQualifiers(input.name) || input.name.trim();
+  const normCanonical = normalizeEntityName(canonicalName);
+  const portraitQuery =
+    input.kind === 'character' && normKey && normKey !== normCanonical
+      ? rawDisplay
+      : undefined;
   return {
     canonicalId,
     kind: input.kind,
     name: canonicalName,
+    ...(portraitQuery ? { portraitQuery } : {}),
     ...(input.role ? { role: input.role } : {}),
     ...(input.avatarUrl ? { avatarUrl: input.avatarUrl } : {}),
     ...(input.fallbackAvatarUrl ? { fallbackAvatarUrl: input.fallbackAvatarUrl } : {}),
@@ -348,6 +371,7 @@ export function dedupeEntityRefs(refs: EntityRef[], maxCount = 8): EntityRef[] {
     }
     byId.set(ref.canonicalId, {
       ...existing,
+      portraitQuery: existing.portraitQuery || ref.portraitQuery,
       avatarUrl: existing.avatarUrl || ref.avatarUrl,
       fallbackAvatarUrl: existing.fallbackAvatarUrl || ref.fallbackAvatarUrl,
       tmdbPersonId: existing.tmdbPersonId || ref.tmdbPersonId,

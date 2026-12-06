@@ -3,6 +3,7 @@ import {
   createEntityRef,
   collectLocalLibraryWorksForEntity,
   dedupeEntityRefs,
+  detectComicWikiHint,
   getCanonicalCharacterMeta,
   normalizeEntityName,
   searchLocalLibraryEntities,
@@ -989,7 +990,12 @@ export async function fetchEntityProfileAndWorks(
   const isComicSlug = ICONIC_COMIC_SLUGS.has(slug);
   const charMeta = entity.kind === 'character' ? getCanonicalCharacterMeta(entity) : undefined;
   let canonicalIconicAvatar: string | undefined;
+  let superHeroAvatar: string | undefined;
+  let fandomCharAvatar: string | undefined;
   let aniListAvatar: string | undefined;
+
+  const inferredComicWiki =
+    entity.comicWiki || charMeta?.comicWiki || detectComicWikiHint(entity.sourceContextTitle);
 
   const tasks: Array<Promise<void>> = [];
 
@@ -1055,6 +1061,27 @@ export async function fetchEntityProfileAndWorks(
     }
   } else {
     // Character: resolve prominent canonical face + cross-media works across Watch, Read, and Play
+    const soloQuery = entity.portraitQuery || charMeta?.wikiTitle || entity.name;
+    if (inferredComicWiki || charMeta?.originDomain === 'read' || isComicSlug) {
+      tasks.push(
+        loadSuperheroPortraitMap().then((map) => {
+          const hit = lookupSuperheroPortrait(map, [
+            entity.portraitQuery,
+            entity.name,
+            charMeta?.wikiTitle,
+          ]);
+          if (hit) superHeroAvatar = hit;
+        })
+      );
+      if (inferredComicWiki) {
+        tasks.push(
+          fetchComicFandomCharacterPortraits([soloQuery], inferredComicWiki).then((m) => {
+            const hit = m[soloQuery.toLowerCase()];
+            if (hit) fandomCharAvatar = hit;
+          })
+        );
+      }
+    }
     if (charMeta?.wikiTitle) {
       tasks.push(
         fetchWikipediaBatchPortraits([charMeta.wikiTitle]).then((m) => {
@@ -1118,6 +1145,14 @@ export async function fetchEntityProfileAndWorks(
     if (entity.kind === 'character') {
       if (charMeta?.originDomain === 'read' && (entity.anilistId || isAnimeSlug)) {
         resolvedAvatar = aniListAvatar || canonicalIconicAvatar || entity.avatarUrl || entity.fallbackAvatarUrl;
+      } else if (inferredComicWiki || superHeroAvatar || isComicSlug) {
+        resolvedAvatar =
+          superHeroAvatar ||
+          fandomCharAvatar ||
+          entity.avatarUrl ||
+          canonicalIconicAvatar ||
+          aniListAvatar ||
+          entity.fallbackAvatarUrl;
       } else {
         resolvedAvatar =
           canonicalIconicAvatar ||
@@ -1460,10 +1495,118 @@ async function fetchIgdbCompanyLogoPortrait(companyName: string): Promise<string
   }
 }
 
+const PREFERRED_SUPERHERO_FULLNAMES: Record<string, string> = {
+  batman: 'bruce wayne',
+  'green lantern': 'hal jordan',
+  flash: 'barry allen',
+  'the flash': 'barry allen',
+  spiderman: 'peter parker',
+  'spider man': 'peter parker',
+  superman: 'clark kent',
+  'captain america': 'steve rogers',
+  'iron man': 'tony stark',
+  robin: 'dick grayson',
+  'wonder woman': 'diana prince',
+};
+
+let superheroMapCache: Map<string, string> | null = null;
+let superheroMapInflight: Promise<Map<string, string>> | null = null;
+
+async function loadSuperheroPortraitMap(): Promise<Map<string, string>> {
+  if (superheroMapCache) return superheroMapCache;
+  if (superheroMapInflight) return superheroMapInflight;
+
+  superheroMapInflight = (async () => {
+    const map = new Map<string, string>();
+    try {
+      const res = await fetch(
+        'https://cdn.jsdelivr.net/gh/akabab/superhero-api@0.3.0/api/all.json',
+        { signal: AbortSignal.timeout(6000) }
+      );
+      if (!res.ok) return map;
+      const list = (await res.json()) as Array<{
+        name?: string;
+        biography?: { fullName?: string; aliases?: string[] };
+        images?: { md?: string; sm?: string; lg?: string };
+      }>;
+      if (!Array.isArray(list)) return map;
+
+      const setKey = (key: string, img: string, fullNorm: string) => {
+        if (!key || !img) return;
+        const preferredFull = PREFERRED_SUPERHERO_FULLNAMES[key];
+        if (!map.has(key)) {
+          map.set(key, img);
+        } else if (preferredFull && fullNorm === preferredFull) {
+          map.set(key, img);
+        }
+      };
+
+      for (const item of list) {
+        const img = item.images?.md || item.images?.sm || '';
+        if (!img || /no-portrait/i.test(img)) continue;
+        const nameNorm = normalizeEntityName(item.name || '');
+        const fullNorm = normalizeEntityName(item.biography?.fullName || '');
+        if (nameNorm) setKey(nameNorm, img, fullNorm);
+        if (fullNorm && fullNorm.length >= 4) setKey(fullNorm, img, fullNorm);
+      }
+      if (map.size > 0) {
+        superheroMapCache = map;
+      }
+      return map;
+    } catch {
+      return map;
+    } finally {
+      superheroMapInflight = null;
+    }
+  })();
+
+  return superheroMapInflight;
+}
+
+function lookupSuperheroPortrait(
+  map: Map<string, string>,
+  candidates: Array<string | undefined>
+): string | undefined {
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const norm = normalizeEntityName(raw);
+    if (!norm) continue;
+    const hit = map.get(norm);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
+async function fetchComicFandomCharacterPortraits(
+  names: string[],
+  wikiHint?: ComicWikiSlug
+): Promise<Record<string, string>> {
+  const uniqueNames = Array.from(
+    new Set(names.map((n) => n.trim()).filter((n) => n.length >= 2))
+  ).slice(0, 8);
+  if (uniqueNames.length === 0) return {};
+  try {
+    const qs = new URLSearchParams({
+      mode: 'character-portraits',
+      names: uniqueNames.join('|'),
+    });
+    if (wikiHint) qs.set('wiki', wikiHint);
+    const res = await fetch(`/api/comic-series?${qs.toString()}`, {
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return {};
+    const data = (await res.json()) as { portraits?: Record<string, string> };
+    return data.portraits || {};
+  } catch {
+    return {};
+  }
+}
+
 /**
  * Enriches missing portraits for visible Characters / Cast / Creators via
- * Wikipedia batch lookup, TMDB person fallback, IGDB company logo fallback,
- * and domain-hinted Wikipedia search, with module-level TTL & in-flight dedupe.
+ * SuperHero Portrait Index, Fandom 3:4 face smart-cropping, Wikipedia batch lookup,
+ * TMDB person fallback, IGDB company logo fallback, and domain-hinted Wikipedia search,
+ * with module-level TTL & in-flight dedupe.
  */
 export async function resolveEntityPortraits(
   entities: EntityRef[]
@@ -1473,6 +1616,9 @@ export async function resolveEntityPortraits(
   const seenIds = new Set<string>();
   const now = Date.now();
 
+  const portraitKeyFor = (e: EntityRef) =>
+    e.portraitQuery ? `${e.canonicalId}::${normalizeEntityName(e.portraitQuery)}` : e.canonicalId;
+
   for (const e of entities) {
     if (!e.canonicalId || seenIds.has(e.canonicalId)) continue;
     seenIds.add(e.canonicalId);
@@ -1480,7 +1626,7 @@ export async function resolveEntityPortraits(
       out[e.canonicalId] = e.avatarUrl;
       continue;
     }
-    const cached = portraitCache.get(e.canonicalId);
+    const cached = portraitCache.get(portraitKeyFor(e));
     if (cached && now - cached.ts < PORTRAIT_CACHE_TTL_MS) {
       if (cached.url) out[e.canonicalId] = cached.url;
       continue;
@@ -1495,7 +1641,7 @@ export async function resolveEntityPortraits(
   const toResolve: EntityRef[] = [];
 
   for (const e of uniqueMissing) {
-    const inflight = inflightPortraitLookups.get(e.canonicalId);
+    const inflight = inflightPortraitLookups.get(portraitKeyFor(e));
     if (inflight) {
       awaitedPromises.push(
         inflight.then((url) => {
@@ -1513,20 +1659,89 @@ export async function resolveEntityPortraits(
       const setHit = (entity: EntityRef, url: string) => {
         resolvedById.set(entity.canonicalId, url);
         out[entity.canonicalId] = url;
-        portraitCache.set(entity.canonicalId, { ts: Date.now(), url });
+        portraitCache.set(portraitKeyFor(entity), { ts: Date.now(), url });
       };
 
-      // Source 1: Wikipedia batch (CORS-enabled), preferring curated canonical wikiTitle when available
+      // Source 0: SuperHero Portrait Index (563 solo character portraits on jsDelivr CDN)
+      const charEntities = toResolve.filter((e) => e.kind === 'character');
+      let anySuperHeroHit = false;
+      const afterSource0: EntityRef[] = [];
+
+      if (charEntities.length > 0) {
+        const shMap = await loadSuperheroPortraitMap();
+        for (const e of toResolve) {
+          if (e.kind !== 'character') {
+            afterSource0.push(e);
+            continue;
+          }
+          const meta = getCanonicalCharacterMeta(e);
+          const hit = lookupSuperheroPortrait(shMap, [
+            e.portraitQuery,
+            e.name,
+            meta?.wikiTitle,
+          ]);
+          if (hit) {
+            anySuperHeroHit = true;
+            setHit(e, hit);
+          } else {
+            afterSource0.push(e);
+          }
+        }
+      } else {
+        afterSource0.push(...toResolve);
+      }
+
+      // Source 0.5: Batched Comic Fandom 3:4 smart-cropped character portraits
+      const inferredComicWiki: ComicWikiSlug | undefined = toResolve
+        .map(
+          (e) =>
+            e.comicWiki ||
+            (e.kind === 'character' ? getCanonicalCharacterMeta(e)?.comicWiki : undefined) ||
+            detectComicWikiHint(e.sourceContextTitle)
+        )
+        .find(Boolean);
+      const isComicBatch = Boolean(inferredComicWiki) || anySuperHeroHit;
+      const missingComicChars = isComicBatch
+        ? afterSource0.filter((e) => e.kind === 'character')
+        : [];
+      const afterSource05: EntityRef[] = [];
+
+      if (missingComicChars.length > 0) {
+        const queryById = new Map<string, string>();
+        for (const e of missingComicChars) {
+          const meta = getCanonicalCharacterMeta(e);
+          queryById.set(e.canonicalId, e.portraitQuery || meta?.wikiTitle || e.name);
+        }
+        const fandomMap = await fetchComicFandomCharacterPortraits(
+          Array.from(queryById.values()),
+          inferredComicWiki
+        );
+        for (const e of afterSource0) {
+          const q = queryById.get(e.canonicalId);
+          const hit = q ? fandomMap[q.toLowerCase()] : undefined;
+          if (hit) {
+            setHit(e, hit);
+          } else {
+            afterSource05.push(e);
+          }
+        }
+      } else {
+        afterSource05.push(...afterSource0);
+      }
+
+      // Source 1: Wikipedia batch (CORS-enabled), preferring specific portraitQuery / curated wikiTitle
       const wikiLookupKeyById = new Map<string, string>();
       const wikiTargetSet = new Set<string>();
-      for (const e of toResolve) {
+      for (const e of afterSource05) {
         const meta = e.kind === 'character' ? getCanonicalCharacterMeta(e) : undefined;
-        if (meta?.wikiTitle) {
-          wikiLookupKeyById.set(e.canonicalId, meta.wikiTitle);
-          wikiTargetSet.add(meta.wikiTitle);
+        if (e.kind === 'character' && (e.portraitQuery || meta?.wikiTitle)) {
+          const preferredTitle = e.portraitQuery || meta!.wikiTitle!;
+          wikiLookupKeyById.set(e.canonicalId, preferredTitle);
+          wikiTargetSet.add(preferredTitle);
         } else if (
           e.kind !== 'character' ||
-          (e.name.trim().includes(' ') || e.name.trim().length >= 8)
+          e.name.trim().includes(' ') ||
+          e.name.trim().length >= 8
         ) {
           wikiLookupKeyById.set(e.canonicalId, e.name);
           wikiTargetSet.add(e.name);
@@ -1535,7 +1750,7 @@ export async function resolveEntityPortraits(
       const wikiMap = await fetchWikipediaBatchPortraits(Array.from(wikiTargetSet));
       const stillMissing: EntityRef[] = [];
 
-      for (const e of toResolve) {
+      for (const e of afterSource05) {
         const lookupTitle = wikiLookupKeyById.get(e.canonicalId);
         const hit = lookupTitle ? wikiMap.get(lookupTitle.toLowerCase()) : undefined;
         if (hit) {
@@ -1595,7 +1810,7 @@ export async function resolveEntityPortraits(
       // Cache negatives briefly so re-renders don't re-hit external APIs
       for (const e of toResolve) {
         if (!resolvedById.has(e.canonicalId)) {
-          portraitCache.set(e.canonicalId, { ts: Date.now(), url: null });
+          portraitCache.set(portraitKeyFor(e), { ts: Date.now(), url: null });
         }
       }
 
@@ -1603,14 +1818,15 @@ export async function resolveEntityPortraits(
     })();
 
     for (const e of toResolve) {
+      const k = portraitKeyFor(e);
       const p = batchPromise
         .then((map) => map.get(e.canonicalId) || null)
         .finally(() => {
-          if (inflightPortraitLookups.get(e.canonicalId) === p) {
-            inflightPortraitLookups.delete(e.canonicalId);
+          if (inflightPortraitLookups.get(k) === p) {
+            inflightPortraitLookups.delete(k);
           }
         });
-      inflightPortraitLookups.set(e.canonicalId, p);
+      inflightPortraitLookups.set(k, p);
       awaitedPromises.push(
         p.then((url) => {
           if (url) out[e.canonicalId] = url;
