@@ -49,6 +49,11 @@ let cachedToken: {
   expiresAt: number;
   clientId: string;
 } | null = null;
+const companyWorksCache = new Map<
+  string,
+  { ts: number; body: Record<string, unknown> }
+>();
+const inflightCompanyRequests = new Map<string, Promise<IgdbProxyResponse>>();
 
 export function resolveIgdbCredentials(env?: Record<string, string | undefined>): {
   clientId: string;
@@ -202,7 +207,7 @@ async function queryIgdbGames(
         'Content-Type': 'text/plain',
       },
       body: apicalypseBody,
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(12000),
     });
     if (!res.ok) return [];
     const list = (await res.json()) as RawIgdbGame[];
@@ -495,6 +500,95 @@ export async function handleIgdbProxyRequest(
       body: { configured: true, items },
       cacheControl: 'public, s-maxage=900, stale-while-revalidate=7200',
     };
+  }
+
+  if (action === 'company') {
+    const qRaw = (params.get('q') || '').replace(/["\\;\n\r]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (qRaw.length < 2) {
+      return { status: 400, body: { configured: true, company: null, items: [] }, cacheControl: 'no-store' };
+    }
+    const compKey = qRaw.toLowerCase();
+    const cachedCompany = companyWorksCache.get(compKey);
+    if (cachedCompany && Date.now() - cachedCompany.ts < 30 * 60 * 1000) {
+      return {
+        status: 200,
+        body: cachedCompany.body,
+        cacheControl: 'public, s-maxage=1800, stale-while-revalidate=21600',
+      };
+    }
+    const existing = inflightCompanyRequests.get(compKey);
+    if (existing) {
+      return existing;
+    }
+
+    const workPromise = (async (): Promise<IgdbProxyResponse> => {
+      try {
+        const cleanName = qRaw.replace(/[*?]/g, '');
+        const slugQuery = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+        const fetchComp = async (whereClause: string) => {
+          const res = await fetch('https://api.igdb.com/v4/companies', {
+            method: 'POST',
+            headers: {
+              'Client-ID': clientId,
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json',
+              'Content-Type': 'text/plain',
+            },
+            body: `fields id,name,logo.image_id; where ${whereClause}; limit 8;`,
+            signal: AbortSignal.timeout(7000),
+          });
+          if (!res.ok) return [] as Array<{ id: number; name?: string; logo?: { image_id?: string } }>;
+          return (await res.json()) as Array<{ id: number; name?: string; logo?: { image_id?: string } }>;
+        };
+
+        // Fast indexed slug/name lookup first; substring fallback only if no hit.
+        let comps = slugQuery
+          ? await fetchComp(`slug = "${slugQuery}" | name = "${cleanName}"`)
+          : await fetchComp(`name = "${cleanName}"`);
+        if (comps.length === 0) {
+          comps = await fetchComp(`name ~ *"${cleanName}"*`);
+        }
+
+        const exact = comps.find(
+          (c) => c.name && c.name.toLowerCase() === qRaw.toLowerCase()
+        );
+        const picked = exact || comps[0];
+        if (!picked?.id) {
+          return { status: 200, body: { configured: true, company: null, items: [] }, cacheControl: 'no-store' };
+        }
+        const items = await queryIgdbGames(
+          clientId,
+          token,
+          `${IGDB_FIELDS} & involved_companies.company = ${picked.id}; sort first_release_date desc; limit 30;`
+        );
+        const body = {
+          configured: true,
+          company: {
+            id: picked.id,
+            name: picked.name || qRaw,
+            logoUrl: picked.logo?.image_id
+              ? `https://images.igdb.com/igdb/image/upload/t_logo_med/${picked.logo.image_id}.png`
+              : '',
+          },
+          items,
+        };
+        if (items.length > 0) {
+          companyWorksCache.set(compKey, { ts: Date.now(), body });
+        }
+        return {
+          status: 200,
+          body,
+          cacheControl: items.length > 0 ? 'public, s-maxage=1800, stale-while-revalidate=21600' : 'no-store',
+        };
+      } catch {
+        return { status: 200, body: { configured: true, company: null, items: [] }, cacheControl: 'no-store' };
+      } finally {
+        inflightCompanyRequests.delete(compKey);
+      }
+    })();
+
+    inflightCompanyRequests.set(compKey, workPromise);
+    return workPromise;
   }
 
   if (action === 'discover') {

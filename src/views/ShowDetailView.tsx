@@ -24,6 +24,7 @@ import {
 import { CollectionDetailCard, CollectionHeroButton } from '../components/CollectionDetailCard';
 import { CoverLightbox } from '../components/CoverLightbox';
 import { DetailModeToggle } from '../components/DetailModeToggle';
+import { EntityCreditsSection } from '../components/EntityCreditsSection';
 import {
   CompactFinishedDateRow,
   FinishedDateRow,
@@ -33,14 +34,16 @@ import { FixMediaInfoModal } from '../components/FixMediaInfoModal';
 import { MediaImage } from '../components/MediaImage';
 import { PersonalNotesSection } from '../components/PersonalNotesSection';
 import { HeroRatingCard, RatingControl, SuggestedRatingBanner } from '../components/RatingControl';
+import { fetchAniListMediaCredits } from '../services/entityApi';
 import {
   fetchAnimeEpisodeDetails,
   hydrateImportedShowStub,
   hydrateLiveShow,
 } from '../services/mediaApi';
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
-import type { DetailCardMode, Episode, Season } from '../types';
+import type { DetailCardMode, EntityRef, Episode, Season } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
+import { createEntityRef, splitCharacterNames } from '../utils/entities';
 import {
   formatRating,
   getSeasonEpisodeAverage,
@@ -282,6 +285,79 @@ export function ShowDetailView({ showId }: { showId: string }) {
     if (!show) return null;
     return getShowStats(show, progress);
   }, [show, progress]);
+
+  const [aniCredits, setAniCredits] = useState<{
+    characters: EntityRef[];
+    creators: EntityRef[];
+  }>({ characters: [], creators: [] });
+
+  useEffect(() => {
+    if (!show || show.mediaType !== 'anime') {
+      setAniCredits({ characters: [], creators: [] });
+      return;
+    }
+    let cancelled = false;
+    fetchAniListMediaCredits(show.title, 'ANIME').then((res) => {
+      if (!cancelled) setAniCredits(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [show?.id, show?.mediaType, show?.title]);
+
+  const { entityCharacters, entityCast, entityCreators } = useMemo(() => {
+    if (!show) {
+      return {
+        entityCharacters: [] as EntityRef[],
+        entityCast: [] as EntityRef[],
+        entityCreators: [] as EntityRef[],
+      };
+    }
+    const characters: EntityRef[] =
+      show.mediaType === 'anime' && aniCredits.characters.length > 0
+        ? aniCredits.characters
+        : show.cast.flatMap((c) =>
+            splitCharacterNames(c.character).map((charName) =>
+              createEntityRef({
+                kind: 'character',
+                name: charName,
+                role: c.actor,
+                domainHint: 'watch',
+                sourceContextTitle: show.title,
+              })
+            )
+          );
+    const cast: EntityRef[] = show.cast.slice(0, 8).map((c) => {
+      const parsedId = Number(c.id);
+      const tmdbPersonId =
+        c.tmdbPersonId || (Number.isInteger(parsedId) && parsedId > 0 ? parsedId : undefined);
+      return createEntityRef({
+        kind: 'cast',
+        name: c.actor,
+        role: c.character,
+        avatarUrl: c.avatarUrl,
+        domainHint: 'watch',
+        sourceContextTitle: show.title,
+        tmdbPersonId,
+        anilistId: c.anilistId,
+      });
+    });
+    const creators: EntityRef[] = [
+      ...(show.creators || []).map((cr) =>
+        createEntityRef({
+          kind: 'creator',
+          name: cr.name,
+          role: cr.role || 'Creator',
+          avatarUrl: cr.avatarUrl,
+          domainHint: 'watch',
+          sourceContextTitle: show.title,
+          tmdbPersonId: cr.tmdbPersonId,
+        })
+      ),
+      ...aniCredits.creators,
+    ];
+    return { entityCharacters: characters, entityCast: cast, entityCreators: creators };
+  }, [show, aniCredits]);
 
   if (!show || !stats) {
     return (
@@ -1147,27 +1223,16 @@ export function ShowDetailView({ showId }: { showId: string }) {
                 })}
               </section>
 
-              {/* Simple Portrait Cast Strip */}
-              {show.cast.length > 0 && (
-                <section className="pt-3 pb-2">
-                  <h2 className="font-display font-bold text-[16px] text-ink mb-3">Cast</h2>
-                  <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
-                    {show.cast.map((c) => (
-                      <div key={c.id} className="w-[104px] shrink-0 text-left">
-                        <div className="aspect-[3/4] rounded-xl overflow-hidden bg-surface border border-white/[0.06]">
-                          <MediaImage
-                            src={c.avatarUrl}
-                            alt={c.actor}
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
-                        <p className="text-xs font-semibold text-ink truncate mt-1.5">{c.actor}</p>
-                        <p className="text-[10px] uppercase tracking-wider text-ink-faint truncate">
-                          {c.character}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
+              {/* Simple Characters -> Cast -> Creators */}
+              {(entityCharacters.length > 0 ||
+                entityCast.length > 0 ||
+                entityCreators.length > 0) && (
+                <section className="pt-2 pb-2">
+                  <EntityCreditsSection
+                    characters={entityCharacters}
+                    cast={entityCast}
+                    creators={entityCreators}
+                  />
                 </section>
               )}
             </>
@@ -1313,30 +1378,15 @@ export function ShowDetailView({ showId }: { showId: string }) {
                   </div>
                 )}
 
-                {show.cast.length > 0 && (
+                {(entityCharacters.length > 0 ||
+                  entityCast.length > 0 ||
+                  entityCreators.length > 0) && (
                   <div className="pt-2 border-t border-white/[0.06]">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-faint mb-2.5">
-                      Cast
-                    </p>
-                    <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
-                      {show.cast.map((c) => (
-                        <div key={c.id} className="w-[88px] shrink-0 text-left">
-                          <div className="aspect-[3/4] rounded-xl overflow-hidden bg-background border border-white/[0.06]">
-                            <MediaImage
-                              src={c.avatarUrl}
-                              alt={c.actor}
-                              className="w-full h-full object-cover"
-                            />
-                          </div>
-                          <p className="text-[11.5px] font-semibold text-ink truncate mt-1.5">
-                            {c.actor}
-                          </p>
-                          <p className="text-[10px] uppercase tracking-wider text-ink-faint truncate">
-                            {c.character}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
+                    <EntityCreditsSection
+                      characters={entityCharacters}
+                      cast={entityCast}
+                      creators={entityCreators}
+                    />
                   </div>
                 )}
               </section>

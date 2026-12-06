@@ -11,6 +11,8 @@ import { GET as handleMangaVolumesGet } from './api/manga-volumes.ts'
 import {
   type ComicWikiSlug,
   fetchComicCollectionIssuesPayload,
+  fetchComicCreditsPayload,
+  fetchComicEntityWorksPayload,
   fetchComicSeriesIssuesPayload,
   fetchTrendingComicSeriesPayload,
   searchComicSeriesPayload,
@@ -184,6 +186,21 @@ function comicSeriesDevPlugin(): Plugin {
           const vol = url.searchParams.get('vol');
           res.setHeader('Content-Type', 'application/json');
           res.statusCode = 200;
+          if (url.searchParams.get('mode') === 'credits') {
+            const pageTitle = url.searchParams.get('pageTitle') || '';
+            const payload = wiki
+              ? await fetchComicCreditsPayload(wiki, pageTitle)
+              : { characters: [], creators: [] };
+            res.end(JSON.stringify(payload));
+            return;
+          }
+          if (url.searchParams.get('mode') === 'entity') {
+            const entityKind = url.searchParams.get('kind') === 'creator' ? 'creator' : 'character';
+            const q = (url.searchParams.get('q') || '').trim();
+            const payload = await fetchComicEntityWorksPayload(entityKind, q);
+            res.end(JSON.stringify(payload));
+            return;
+          }
           if (url.searchParams.get('mode') === 'collection') {
             const limitParam = Number(url.searchParams.get('limit') || '100');
             const wikiHint =

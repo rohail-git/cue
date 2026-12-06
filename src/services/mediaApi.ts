@@ -4766,13 +4766,14 @@ export async function fetchTmdbMovieDetails(
           character: string;
           profile_path?: string;
         }>;
-        crew?: Array<{ job?: string; name?: string }>;
+        crew?: Array<{ id?: number; job?: string; name?: string }>;
       };
       videos?: {
         results?: Array<{ site?: string; type?: string; key?: string; official?: boolean }>;
       };
     } | null = null;
     let directorFromProxy: string | undefined;
+    let directorIdFromProxy: number | undefined;
     let trailerFromProxy: string | undefined;
 
     if (cleanKey && cleanKey.length > 8) {
@@ -4789,11 +4790,13 @@ export async function fetchTmdbMovieDetails(
           configured?: boolean;
           movie?: typeof movieData;
           director?: string;
+          directorId?: number;
           trailerUrl?: string;
         };
         if (payload.configured && payload.movie) {
           movieData = payload.movie;
           directorFromProxy = payload.director;
+          directorIdFromProxy = payload.directorId;
           trailerFromProxy = payload.trailerUrl;
         }
       }
@@ -4801,14 +4804,14 @@ export async function fetchTmdbMovieDetails(
 
     if (!movieData) return null;
 
-    const director =
-      directorFromProxy ||
-      movieData.credits?.crew?.find((c) => c.job === 'Director')?.name ||
-      undefined;
+    const dirCrew = movieData.credits?.crew?.find((c) => c.job === 'Director');
+    const director = directorFromProxy || dirCrew?.name || undefined;
+    const directorTmdbId = directorIdFromProxy || dirCrew?.id;
     const cast: CastMember[] = (movieData.credits?.cast || [])
       .slice(0, 10)
       .map((c) => ({
         id: String(c.id),
+        tmdbPersonId: c.id,
         actor: c.name,
         character: c.character || c.name,
         avatarUrl: c.profile_path ? `https://image.tmdb.org/t/p/w185${c.profile_path}` : '',
@@ -4824,6 +4827,7 @@ export async function fetchTmdbMovieDetails(
 
     return {
       ...(director ? { director } : {}),
+      ...(directorTmdbId ? { directorTmdbId } : {}),
       ...(movieData.runtime ? { runtime: movieData.runtime } : {}),
       ...(movieData.genres?.length
         ? { genres: movieData.genres.map((g) => g.name).slice(0, 3) }
@@ -5969,10 +5973,14 @@ async function hydrateTmdbShow(item: LiveSearchResult, apiKey?: string): Promise
       air_date?: string;
       vote_average?: number;
     }>;
+    created_by?: Array<{ id?: number; name?: string; profile_path?: string }>;
     credits?: {
       cast?: Array<{ id: number; name: string; character: string; profile_path?: string }>;
     };
   } | null = null;
+  let creatorsFromProxy:
+    | Array<{ id?: number; name: string; avatarUrl?: string }>
+    | undefined;
   let seasonResponses: Array<{
     season_number: number;
     name?: string;
@@ -6015,10 +6023,12 @@ async function hydrateTmdbShow(item: LiveSearchResult, apiKey?: string): Promise
       configured?: boolean;
       show?: typeof data;
       seasons?: typeof seasonResponses;
+      creators?: Array<{ id?: number; name: string; avatarUrl?: string }>;
     };
     if (!payload.configured || !payload.show) return fallbackShowFromSearch(item);
     data = payload.show;
     seasonResponses = payload.seasons || [];
+    creatorsFromProxy = payload.creators;
   }
 
   if (!data) return fallbackShowFromSearch(item);
@@ -6081,10 +6091,28 @@ async function hydrateTmdbShow(item: LiveSearchResult, apiKey?: string): Promise
     .slice(0, 8)
     .map((c) => ({
       id: String(c.id),
+      tmdbPersonId: c.id,
       actor: c.name,
       character: c.character || c.name,
       avatarUrl: c.profile_path ? `https://image.tmdb.org/t/p/w185${c.profile_path}` : '',
     }));
+
+  const showCreators = (
+    creatorsFromProxy ||
+    (data.created_by || [])
+      .filter((c) => c.name)
+      .slice(0, 4)
+      .map((c) => ({
+        id: c.id,
+        name: c.name!,
+        avatarUrl: c.profile_path ? `https://image.tmdb.org/t/p/w185${c.profile_path}` : undefined,
+      }))
+  ).map((c) => ({
+    name: c.name,
+    role: 'Creator',
+    ...(c.id ? { tmdbPersonId: c.id } : {}),
+    ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
+  }));
 
   const rawGenres = ((data.genres || []) as Array<{ name: string }>).map((g) => g.name);
   const isAnime =
@@ -6114,6 +6142,7 @@ async function hydrateTmdbShow(item: LiveSearchResult, apiKey?: string): Promise
     totalEpisodes: seasons.reduce((acc, s) => acc + s.episodes.length, 0) || data.number_of_episodes || 10,
     seasons: seasons.length > 0 ? seasons : fallbackShowFromSearch(item).seasons,
     cast,
+    ...(showCreators.length > 0 ? { creators: showCreators } : {}),
   };
 }
 

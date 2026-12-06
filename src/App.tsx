@@ -7,6 +7,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { SmartImportModal } from './components/SmartImportModal';
 import { ToastBanner } from './components/ToastBanner';
 import { CueProvider, useCueStore } from './store/useCueStore';
+import { EntityDetailView } from './views/EntityDetailView';
 import { GameDetailView } from './views/GameDetailView';
 import { JournalHistoryView } from './views/JournalHistoryView';
 import { JournalView } from './views/JournalView';
@@ -44,7 +45,9 @@ function CueShell() {
         ? 'read'
         : route.view === 'play' || route.view === 'game-detail' || route.view === 'library-play'
           ? 'play'
-          : 'neutral';
+          : route.view === 'entity-detail' && route.entity.domainHint
+            ? route.entity.domainHint
+            : 'neutral';
 
   const renderView = () => {
     switch (route.view) {
@@ -82,6 +85,8 @@ function CueShell() {
         return <LibraryGridView mode="play" />;
       case 'list-detail':
         return <LibraryGridView mode="list" listId={route.listId} />;
+      case 'entity-detail':
+        return <EntityDetailView entity={route.entity} />;
     }
   };
 

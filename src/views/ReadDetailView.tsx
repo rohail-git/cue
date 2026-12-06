@@ -25,6 +25,7 @@ import {
 import { CollectionDetailCard, CollectionHeroButton } from '../components/CollectionDetailCard';
 import { CoverLightbox } from '../components/CoverLightbox';
 import { DetailModeToggle } from '../components/DetailModeToggle';
+import { EntityCreditsSection } from '../components/EntityCreditsSection';
 import {
   CompactFinishedDateRow,
   FinishedDateRow,
@@ -34,6 +35,7 @@ import { FixMediaInfoModal, type FixMediaRefreshResult } from '../components/Fix
 import { MediaImage } from '../components/MediaImage';
 import { PersonalNotesSection } from '../components/PersonalNotesSection';
 import { HeroRatingCard, RatingControl, SuggestedRatingBanner } from '../components/RatingControl';
+import { fetchAniListMediaCredits, fetchComicMediaCredits } from '../services/entityApi';
 import {
   COMIC_ISSUE_CACHE_VERSION,
   fetchComicCollectionIssues,
@@ -47,7 +49,7 @@ import {
   hydrateImportedReadStub,
 } from '../services/mediaApi';
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
-import type { ChapterGroupMode, DetailCardMode, MangaVolumeMeta } from '../types';
+import type { ChapterGroupMode, DetailCardMode, EntityRef, MangaVolumeMeta } from '../types';
 import {
   extractReadItemIsbn,
   getComicCollectionSummary,
@@ -74,6 +76,7 @@ import {
   normalizeComicPublisherFromIsbn,
   resolveComicEditionCover,
 } from '../utils/editions';
+import { createEntityRef, dedupeEntityRefs, splitCreatorNames } from '../utils/entities';
 import { findDuplicateComicMatch } from '../utils/libraryIdentity';
 import { formatRating, getReadUnitsAverage } from '../utils/ratings';
 import {
@@ -159,6 +162,10 @@ export function ReadDetailView({ readId }: { readId: string }) {
   const [hydratingVolumes, setHydratingVolumes] = useState(false);
   const [hydratingImportStub, setHydratingImportStub] = useState(false);
   const [fixModalOpen, setFixModalOpen] = useState(false);
+  const [remoteCredits, setRemoteCredits] = useState<{
+    characters: EntityRef[];
+    creators: EntityRef[];
+  }>({ characters: [], creators: [] });
   const [detailMode, setDetailMode] = useState<DetailCardMode>(
     () => sessionDetailModeByReadId.get(readId) || state.settings.detailMode || 'simple'
   );
@@ -545,6 +552,93 @@ export function ReadDetailView({ readId }: { readId: string }) {
     () => (isManga && Array.isArray(item?.mangaVolumes) ? item.mangaVolumes : []),
     [isManga, item?.mangaVolumes]
   );
+
+  useEffect(() => {
+    if (!item) {
+      setRemoteCredits({ characters: [], creators: [] });
+      return;
+    }
+    let cancelled = false;
+    if (item.format === 'manga') {
+      fetchAniListMediaCredits(item.title, 'MANGA').then((res) => {
+        if (!cancelled) setRemoteCredits(res);
+      });
+    } else if (item.format === 'comic') {
+      const slot1Meta = item.issueDetails?.[1];
+      const wiki = item.comicSeriesWiki || slot1Meta?.wiki;
+      const pageTitle = item.comicSeriesVolTitle || slot1Meta?.pageTitle;
+      if (wiki && pageTitle) {
+        fetchComicMediaCredits(wiki, pageTitle).then((res) => {
+          if (!cancelled) setRemoteCredits(res);
+        });
+      } else {
+        setRemoteCredits({ characters: [], creators: [] });
+      }
+    } else {
+      setRemoteCredits({ characters: [], creators: [] });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    item?.id,
+    item?.format,
+    item?.title,
+    item?.comicSeriesWiki,
+    item?.comicSeriesVolTitle,
+    item?.issueDetails?.[1]?.pageTitle,
+  ]);
+
+  const { entityCharacters, entityCreators } = useMemo(() => {
+    if (!item) {
+      return { entityCharacters: [] as EntityRef[], entityCreators: [] as EntityRef[] };
+    }
+    const baseRole =
+      item.format === 'novel' ? 'Author' : item.format === 'manga' ? 'Mangaka' : 'Creator';
+    const topCreators: EntityRef[] = splitCreatorNames(item.creator).map((name) =>
+      createEntityRef({
+        kind: 'creator',
+        name,
+        role: baseRole,
+        domainHint: 'read',
+        sourceContextTitle: item.title,
+        comicWiki: item.comicSeriesWiki,
+      })
+    );
+    const issueCreators: EntityRef[] = [];
+    if (item.format === 'comic' && item.issueDetails) {
+      for (const meta of Object.values(item.issueDetails).slice(0, 8)) {
+        for (const w of splitCreatorNames(meta.writers)) {
+          issueCreators.push(
+            createEntityRef({
+              kind: 'creator',
+              name: w,
+              role: 'Writer',
+              domainHint: 'read',
+              sourceContextTitle: item.title,
+              comicWiki: meta.wiki || item.comicSeriesWiki,
+            })
+          );
+        }
+        for (const a of splitCreatorNames(meta.artists)) {
+          issueCreators.push(
+            createEntityRef({
+              kind: 'creator',
+              name: a,
+              role: 'Artist',
+              domainHint: 'read',
+              sourceContextTitle: item.title,
+              comicWiki: meta.wiki || item.comicSeriesWiki,
+            })
+          );
+        }
+      }
+    }
+    return {
+      entityCharacters: dedupeEntityRefs(remoteCredits.characters, 6),
+      entityCreators: dedupeEntityRefs([...topCreators, ...remoteCredits.creators, ...issueCreators], 6),
+    };
+  }, [item, remoteCredits]);
 
   if (!item) {
     return (
@@ -1652,6 +1746,15 @@ export function ReadDetailView({ readId }: { readId: string }) {
                   );
                 })()}
               </section>
+
+              {(entityCharacters.length > 0 || entityCreators.length > 0) && (
+                <section className="pt-2 pb-2">
+                  <EntityCreditsSection
+                    characters={entityCharacters}
+                    creators={entityCreators}
+                  />
+                </section>
+              )}
             </>
           ) : (
             <section className="pt-2 pb-5 space-y-4">
@@ -2268,6 +2371,15 @@ export function ReadDetailView({ readId }: { readId: string }) {
                   })}
                 </div>
               </div>
+
+              {(entityCharacters.length > 0 || entityCreators.length > 0) && (
+                <div className="pt-2 border-t border-white/[0.06]">
+                  <EntityCreditsSection
+                    characters={entityCharacters}
+                    creators={entityCreators}
+                  />
+                </div>
+              )}
             </section>
           )}
 

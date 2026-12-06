@@ -89,11 +89,29 @@ export type GameWatchStatus = 'playing' | 'backlog' | 'completed' | 'dropped';
 
 export type PersonalMood = 'loved' | 'mindblown' | 'emotional' | 'funny' | 'intense' | 'cozy';
 
+export type EntityKind = 'character' | 'cast' | 'creator';
+
+export interface EntityRef {
+  canonicalId: string;
+  kind: EntityKind;
+  name: string;
+  role?: string;
+  avatarUrl?: string;
+  domainHint?: MediaDomain;
+  sourceContextTitle?: string;
+  tmdbPersonId?: number;
+  anilistId?: number;
+  igdbCompanyName?: string;
+  comicWiki?: ComicWikiSlug;
+}
+
 export interface CastMember {
   id: string;
   actor: string;
   character: string;
   avatarUrl: string;
+  tmdbPersonId?: number;
+  anilistId?: number;
 }
 
 export interface Episode {
@@ -166,6 +184,7 @@ export interface Show {
   totalEpisodes: number;
   seasons: Season[];
   cast: CastMember[];
+  creators?: Array<{ name: string; role?: string; tmdbPersonId?: number; avatarUrl?: string }>;
 }
 
 export interface Movie {
@@ -180,6 +199,7 @@ export interface Movie {
   rating: number;
   runtime: number;
   director: string;
+  directorTmdbId?: number;
   posterUrl: string;
   backdropUrl: string;
   overview: string;
@@ -494,7 +514,8 @@ export type RouteView =
   | { view: 'library-watch' }
   | { view: 'library-read' }
   | { view: 'library-play' }
-  | { view: 'list-detail'; listId: string };
+  | { view: 'list-detail'; listId: string }
+  | { view: 'entity-detail'; entity: EntityRef };
 
 export interface CueStoreState {
   shows: Record<string, Show>;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   Bookmark,
@@ -24,6 +24,7 @@ import {
 import { CollectionDetailCard, CollectionHeroButton } from '../components/CollectionDetailCard';
 import { CoverLightbox } from '../components/CoverLightbox';
 import { DetailModeToggle } from '../components/DetailModeToggle';
+import { EntityCreditsSection } from '../components/EntityCreditsSection';
 import {
   CompactFinishedDateRow,
   FinishedDateRow,
@@ -36,8 +37,9 @@ import { PersonalNotesSection } from '../components/PersonalNotesSection';
 import { HeroRatingCard, RatingControl, SuggestedRatingBanner } from '../components/RatingControl';
 import { enrichGameStub, fetchGameChapterInfo } from '../services/mediaApi';
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
-import type { DetailCardMode, GameChapterUnit, GamePlatform } from '../types';
+import type { DetailCardMode, EntityRef, GameChapterUnit, GamePlatform } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
+import { createEntityRef, splitCreatorNames } from '../utils/entities';
 import { getOfficialGameChapter, lookupKnownGameChapters } from '../utils/gameChapters';
 import { formatRating, getGameChaptersAverage } from '../utils/ratings';
 import { cleanDisplayGenres, formatGameMeta } from '../utils/stats';
@@ -136,6 +138,20 @@ export function GameDetailView({ gameId }: { gameId: string }) {
 
   const game = state.games[gameId];
   const progress = state.gameProgress[gameId];
+
+  const entityCreators = useMemo<EntityRef[]>(() => {
+    if (!game) return [];
+    return splitCreatorNames(game.developer).map((dev) =>
+      createEntityRef({
+        kind: 'creator',
+        name: dev,
+        role: 'Developer',
+        domainHint: 'play',
+        sourceContextTitle: game.title,
+        igdbCompanyName: dev,
+      })
+    );
+  }, [game]);
 
   useEffect(() => {
     if (!game) return;
@@ -894,6 +910,12 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                   </div>
                 </section>
               )}
+
+              {entityCreators.length > 0 && (
+                <section className="pt-2 pb-2">
+                  <EntityCreditsSection creators={entityCreators} />
+                </section>
+              )}
             </>
           ) : (
             <>
@@ -1319,6 +1341,12 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                     >
                       {expanded ? 'Show less' : 'More'}
                     </button>
+                  </div>
+                )}
+
+                {entityCreators.length > 0 && (
+                  <div className="pt-2 border-t border-white/[0.06]">
+                    <EntityCreditsSection creators={entityCreators} />
                   </div>
                 )}
               </section>

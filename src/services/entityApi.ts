@@ -1,0 +1,1088 @@
+import type { ComicWikiSlug, CueStoreState, EntityRef, MediaDomain } from '../types';
+import {
+  createEntityRef,
+  collectLocalLibraryWorksForEntity,
+  dedupeEntityRefs,
+  normalizeEntityName,
+} from '../utils/entities';
+import { findAnyStoredIdForLiveResult } from '../utils/libraryIdentity';
+import { resolveOpenLibraryCoverFromIsbn, type LiveSearchResult } from './mediaApi';
+import { resilientFetch as fetch } from '../utils/safeFetch';
+
+export interface EntityWorkItem {
+  workKey: string;
+  domain: MediaDomain;
+  kind: 'show' | 'movie' | 'read' | 'game';
+  mediaType: 'tv' | 'anime' | 'movie' | 'novel' | 'manga' | 'comic' | 'game';
+  title: string;
+  year: number;
+  releaseDateIso?: string;
+  posterUrl: string;
+  roleNote?: string;
+  rating?: number;
+  inLibrary: boolean;
+  libraryId?: string;
+  libraryStatus?: string;
+  libraryRating?: number;
+  liveItem?: LiveSearchResult;
+}
+
+export interface EntityProfileResult {
+  entity: EntityRef;
+  subtitle?: string;
+  avatarUrl?: string;
+  works: EntityWorkItem[];
+}
+
+const ANILIST_GRAPHQL_URL = 'https://graphql.anilist.co';
+const CACHE_TTL_MS = 15 * 60 * 1000;
+
+const creditsCache = new Map<
+  string,
+  { ts: number; data: { characters: EntityRef[]; creators: EntityRef[] } }
+>();
+const entityWorksCache = new Map<string, { ts: number; data: EntityProfileResult }>();
+const inflightEntityLoads = new Map<string, Promise<EntityProfileResult>>();
+
+const ICONIC_ANIME_SLUGS = new Set([
+  'son-goku',
+  'vegeta',
+  'son-gohan',
+  'piccolo',
+  'monkey-d-luffy',
+  'roronoa-zoro',
+  'naruto-uzumaki',
+  'sasuke-uchiha',
+  'saitama',
+  'genos',
+  'eren-yeager',
+  'levi-ackerman',
+  'tanjiro-kamado',
+  'yuji-itadori',
+  'satoru-gojo',
+  'ichigo-kurosaki',
+  'guts',
+  'thorfinn',
+  'denji',
+]);
+
+const ICONIC_COMIC_SLUGS = new Set([
+  'spider-man',
+  'miles-morales',
+  'batman',
+  'superman',
+  'wonder-woman',
+  'the-flash',
+  'green-lantern',
+  'joker',
+  'nightwing',
+  'iron-man',
+  'captain-america',
+  'wolverine',
+  'daredevil',
+  'doctor-doom',
+  'invincible',
+]);
+
+/** Lazily fetches top 6 Characters & Creators for any Anime or Manga from AniList GraphQL. */
+export async function fetchAniListMediaCredits(
+  title: string,
+  mediaType: 'ANIME' | 'MANGA'
+): Promise<{ characters: EntityRef[]; creators: EntityRef[] }> {
+  const cleanTitle = title.replace(/\s*\(\d{4}\)\s*$/g, '').trim();
+  if (cleanTitle.length < 2) return { characters: [], creators: [] };
+
+  const cacheKey = `anilist::${mediaType}::${cleanTitle.toLowerCase()}`;
+  const cached = creditsCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  const query = `query ($search: String, $type: MediaType) {
+    Media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]) {
+      id
+      title { english romaji }
+      characters(sort: [ROLE, RELEVANCE], page: 1, perPage: 6) {
+        edges {
+          role
+          node {
+            id
+            name { full }
+            image { medium large }
+          }
+        }
+      }
+      staff(sort: [RELEVANCE], page: 1, perPage: 8) {
+        edges {
+          role
+          node {
+            id
+            name { full }
+            image { medium large }
+          }
+        }
+      }
+    }
+  }`;
+
+  try {
+    const res = await fetch(ANILIST_GRAPHQL_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ query, variables: { search: cleanTitle, type: mediaType } }),
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return { characters: [], creators: [] };
+    const json = (await res.json()) as {
+      data?: {
+        Media?: {
+          characters?: {
+            edges?: Array<{
+              role?: string;
+              node?: { id?: number; name?: { full?: string }; image?: { medium?: string; large?: string } };
+            }>;
+          };
+          staff?: {
+            edges?: Array<{
+              role?: string;
+              node?: { id?: number; name?: { full?: string }; image?: { medium?: string; large?: string } };
+            }>;
+          };
+        };
+      };
+    };
+
+    const media = json.data?.Media;
+    const domainHint: MediaDomain = mediaType === 'ANIME' ? 'watch' : 'read';
+
+    const characters: EntityRef[] = (media?.characters?.edges || [])
+      .filter((e) => e.node?.name?.full)
+      .slice(0, 6)
+      .map((e) =>
+        createEntityRef({
+          kind: 'character',
+          name: e.node!.name!.full!,
+          role: e.role === 'MAIN' ? 'Main' : 'Supporting',
+          avatarUrl: e.node!.image?.medium || e.node!.image?.large || '',
+          domainHint,
+          sourceContextTitle: cleanTitle,
+          anilistId: e.node!.id,
+        })
+      );
+
+    const creators: EntityRef[] = (media?.staff?.edges || [])
+      .filter((e) => e.node?.name?.full)
+      .filter((e) =>
+        /creator|story|art|director|character\s+design|series\s+composition|script/i.test(
+          e.role || ''
+        )
+      )
+      .slice(0, 6)
+      .map((e) =>
+        createEntityRef({
+          kind: 'creator',
+          name: e.node!.name!.full!,
+          role: e.role || (mediaType === 'ANIME' ? 'Staff' : 'Mangaka'),
+          avatarUrl: e.node!.image?.medium || e.node!.image?.large || '',
+          domainHint,
+          sourceContextTitle: cleanTitle,
+          anilistId: e.node!.id,
+        })
+      );
+
+    const out = {
+      characters: dedupeEntityRefs(characters, 6),
+      creators: dedupeEntityRefs(creators, 6),
+    };
+    creditsCache.set(cacheKey, { ts: Date.now(), data: out });
+    return out;
+  } catch {
+    return { characters: [], creators: [] };
+  }
+}
+
+/** Lazily fetches featured comic characters and writers/artists from Fandom wikis. */
+export async function fetchComicMediaCredits(
+  wiki: ComicWikiSlug,
+  pageTitle: string
+): Promise<{ characters: EntityRef[]; creators: EntityRef[] }> {
+  if (!pageTitle.trim()) return { characters: [], creators: [] };
+  const cacheKey = `comic::${wiki}::${pageTitle.toLowerCase()}`;
+  const cached = creditsCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    return cached.data;
+  }
+
+  try {
+    const res = await fetch(
+      `/api/comic-series?mode=credits&wiki=${encodeURIComponent(wiki)}&pageTitle=${encodeURIComponent(
+        pageTitle
+      )}`,
+      { signal: AbortSignal.timeout(8000) }
+    );
+    if (!res.ok) return { characters: [], creators: [] };
+    const data = (await res.json()) as {
+      characters?: Array<{ name: string; role?: string }>;
+      creators?: Array<{ name: string; role?: string }>;
+    };
+    const characters = dedupeEntityRefs(
+      (data.characters || []).map((c) =>
+        createEntityRef({
+          kind: 'character',
+          name: c.name,
+          role: c.role || 'Featured',
+          domainHint: 'read',
+          comicWiki: wiki,
+          sourceContextTitle: pageTitle,
+        })
+      ),
+      6
+    );
+    const creators = dedupeEntityRefs(
+      (data.creators || []).map((c) =>
+        createEntityRef({
+          kind: 'creator',
+          name: c.name,
+          role: c.role || 'Creator',
+          domainHint: 'read',
+          comicWiki: wiki,
+          sourceContextTitle: pageTitle,
+        })
+      ),
+      6
+    );
+    const out = { characters, creators };
+    creditsCache.set(cacheKey, { ts: Date.now(), data: out });
+    return out;
+  } catch {
+    return { characters: [], creators: [] };
+  }
+}
+
+async function fetchTmdbPersonWorks(entity: EntityRef): Promise<{
+  avatarUrl?: string;
+  subtitle?: string;
+  works: Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }>;
+}> {
+  const qs = new URLSearchParams({ action: 'person' });
+  if (entity.tmdbPersonId) qs.set('id', String(entity.tmdbPersonId));
+  qs.set('q', entity.name);
+
+  try {
+    const res = await fetch(`/api/tmdb?${qs.toString()}`, {
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!res.ok) return { works: [] };
+    const data = (await res.json()) as {
+      configured?: boolean;
+      person?: { name?: string; department?: string; avatarUrl?: string } | null;
+      items?: Array<{
+        id: string;
+        kind: 'movie' | 'show';
+        externalId: number;
+        title: string;
+        releaseDate: string;
+        year: number;
+        posterUrl: string;
+        backdropUrl: string;
+        overview: string;
+        rating: number;
+        roleLabel: string;
+        mediaType: 'movie' | 'tv' | 'anime';
+      }>;
+    };
+    if (!data.configured) return { works: [] };
+
+    const works = (data.items || []).map((it) => {
+      const live: LiveSearchResult = {
+        domain: 'watch',
+        kind: it.kind,
+        id: it.id,
+        source: 'tmdb',
+        externalId: it.externalId,
+        title: it.title,
+        subtitle: it.roleLabel || undefined,
+        year: it.year || new Date().getUTCFullYear(),
+        mediaType: it.mediaType,
+        genres: it.mediaType === 'anime' ? ['Anime'] : it.kind === 'movie' ? ['Movie'] : ['Series'],
+        rating: it.rating || 0,
+        posterUrl: it.posterUrl,
+        backdropUrl: it.backdropUrl,
+        overview: it.overview,
+      };
+      return {
+        live,
+        releaseDateIso: it.releaseDate || (it.year ? `${it.year}-01-01` : undefined),
+        roleNote: it.roleLabel || undefined,
+      };
+    });
+    return {
+      avatarUrl: data.person?.avatarUrl || undefined,
+      subtitle: data.person?.department || undefined,
+      works,
+    };
+  } catch {
+    return { works: [] };
+  }
+}
+
+async function fetchAniListEntityWorks(entity: EntityRef): Promise<{
+  avatarUrl?: string;
+  subtitle?: string;
+  works: Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }>;
+}> {
+  const isChar = entity.kind === 'character';
+  const varDecl = entity.anilistId ? '$id: Int' : '$search: String';
+  const gql = isChar
+    ? `query (${varDecl}) {
+        Character(${entity.anilistId ? 'id: $id' : 'search: $search'}) {
+          id
+          name { full }
+          image { large medium }
+          media(sort: START_DATE_DESC, page: 1, perPage: 25) {
+            edges {
+              characterRole
+              node {
+                id
+                type
+                format
+                isAdult
+                title { english romaji }
+                startDate { year month day }
+                chapters
+                episodes
+                averageScore
+                genres
+                description(asHtml: false)
+                coverImage { large medium }
+                bannerImage
+              }
+            }
+          }
+        }
+      }`
+    : `query (${varDecl}) {
+        Staff(${entity.anilistId ? 'id: $id' : 'search: $search'}) {
+          id
+          name { full }
+          image { large medium }
+          primaryOccupations
+          staffMedia(sort: START_DATE_DESC, page: 1, perPage: 25) {
+            edges {
+              staffRole
+              node {
+                id
+                type
+                format
+                isAdult
+                title { english romaji }
+                startDate { year month day }
+                chapters
+                episodes
+                averageScore
+                genres
+                description(asHtml: false)
+                coverImage { large medium }
+                bannerImage
+              }
+            }
+          }
+        }
+      }`;
+
+  try {
+    const res = await fetch(ANILIST_GRAPHQL_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        query: gql,
+        variables: entity.anilistId ? { id: entity.anilistId } : { search: entity.name },
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return { works: [] };
+    const json = (await res.json()) as {
+      data?: {
+        Character?: {
+          image?: { large?: string; medium?: string };
+          media?: { edges?: Array<{ characterRole?: string; node?: AniListNode }> };
+        };
+        Staff?: {
+          image?: { large?: string; medium?: string };
+          primaryOccupations?: string[];
+          staffMedia?: { edges?: Array<{ staffRole?: string; node?: AniListNode }> };
+        };
+      };
+    };
+
+    interface AniListNode {
+      id: number;
+      type: 'ANIME' | 'MANGA';
+      format?: string;
+      isAdult?: boolean;
+      title?: { english?: string; romaji?: string };
+      startDate?: { year?: number; month?: number; day?: number };
+      chapters?: number;
+      episodes?: number;
+      averageScore?: number;
+      genres?: string[];
+      description?: string;
+      coverImage?: { large?: string; medium?: string };
+      bannerImage?: string;
+    }
+
+    const holder = isChar ? json.data?.Character : json.data?.Staff;
+    const edges = isChar
+      ? json.data?.Character?.media?.edges || []
+      : json.data?.Staff?.staffMedia?.edges || [];
+
+    const works: Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }> = [];
+    for (const edge of edges) {
+      const m = edge.node;
+      if (!m || m.isAdult) continue;
+      const title = (m.title?.english || m.title?.romaji || '').trim();
+      if (!title) continue;
+      const isAnime = m.type === 'ANIME';
+      const isMovieAnime = isAnime && m.format === 'MOVIE';
+      const y = m.startDate?.year || 0;
+      const mo = m.startDate?.month ? String(m.startDate.month).padStart(2, '0') : '01';
+      const dy = m.startDate?.day ? String(m.startDate.day).padStart(2, '0') : '01';
+      const releaseDateIso = y ? `${y}-${mo}-${dy}` : undefined;
+      const poster = m.coverImage?.large || m.coverImage?.medium || '';
+      const roleNote = isChar
+        ? (edge as { characterRole?: string }).characterRole === 'MAIN'
+          ? 'Main Character'
+          : 'Supporting'
+        : (edge as { staffRole?: string }).staffRole || 'Staff';
+
+      const live: LiveSearchResult = {
+        domain: isAnime ? 'watch' : 'read',
+        kind: isMovieAnime ? 'movie' : isAnime ? 'show' : 'read',
+        id: isAnime ? `anilist-anime-${m.id}` : `anilist-manga-${m.id}`,
+        source: 'anilist',
+        externalId: m.id,
+        title,
+        year: y || new Date().getUTCFullYear(),
+        mediaType: isMovieAnime ? 'movie' : isAnime ? 'anime' : 'manga',
+        genres: (m.genres || []).slice(0, 3),
+        rating: m.averageScore ? Number((m.averageScore / 20).toFixed(1)) : 4.2,
+        posterUrl: poster,
+        backdropUrl: m.bannerImage || poster,
+        overview: (m.description || '').replace(/<[^>]+>/g, '').trim(),
+        totalUnits: isAnime ? m.episodes || 12 : m.chapters || 60,
+        totalUnitsEstimated: isAnime ? !m.episodes : !m.chapters,
+      };
+      works.push({ live, releaseDateIso, roleNote });
+    }
+
+    return {
+      avatarUrl: holder?.image?.large || holder?.image?.medium || undefined,
+      subtitle: !isChar
+        ? json.data?.Staff?.primaryOccupations?.slice(0, 2).join(' · ')
+        : undefined,
+      works,
+    };
+  } catch {
+    return { works: [] };
+  }
+}
+
+async function fetchIgdbCompanyWorks(companyName: string): Promise<{
+  avatarUrl?: string;
+  works: Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }>;
+}> {
+  try {
+    const res = await fetch(
+      `/api/igdb?action=company&q=${encodeURIComponent(companyName)}`,
+      { signal: AbortSignal.timeout(15000) }
+    );
+    if (!res.ok) return { works: [] };
+    const data = (await res.json()) as {
+      configured?: boolean;
+      company?: { name?: string; logoUrl?: string } | null;
+      items?: Array<{
+        id: string;
+        igdbId: number;
+        title: string;
+        year: number;
+        rating: number;
+        posterUrl: string;
+        backdropUrl: string;
+        overview: string;
+        developer: string;
+        platforms: string[];
+        genres: string[];
+      }>;
+    };
+    if (!data.configured) return { works: [] };
+
+    const works = (data.items || []).map((g) => ({
+      live: {
+        domain: 'play' as const,
+        kind: 'game' as const,
+        id: g.id,
+        source: 'igdb' as const,
+        externalId: g.igdbId,
+        igdbId: g.igdbId,
+        title: g.title,
+        year: g.year,
+        mediaType: 'game' as const,
+        genres: g.genres,
+        rating: g.rating,
+        posterUrl: g.posterUrl,
+        backdropUrl: g.backdropUrl,
+        overview: g.overview,
+        director: g.developer,
+        platforms: g.platforms,
+      },
+      releaseDateIso: g.year ? `${g.year}-01-01` : undefined,
+      roleNote: g.developer || 'Developer',
+    }));
+
+    return {
+      avatarUrl: data.company?.logoUrl || undefined,
+      works,
+    };
+  } catch {
+    return { works: [] };
+  }
+}
+
+async function fetchComicEntityWorks(
+  kind: 'character' | 'creator',
+  query: string
+): Promise<Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }>> {
+  try {
+    const res = await fetch(
+      `/api/comic-series?mode=entity&kind=${kind}&q=${encodeURIComponent(query)}`,
+      { signal: AbortSignal.timeout(9000) }
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      items?: Array<{
+        id: string;
+        wiki: ComicWikiSlug;
+        volTitle: string;
+        title: string;
+        publisher: string;
+        startYear: number;
+        runLabel: string;
+        issueCount: number;
+        coverUrl: string;
+        creator: string;
+        genres: string[];
+        overview: string;
+        comicKind?: 'series' | 'collection';
+      }>;
+    };
+
+    return (data.items || []).map((c) => ({
+      live: {
+        domain: 'read',
+        kind: 'read',
+        id: c.id,
+        source: 'comicseries',
+        externalId: c.volTitle,
+        title: c.title,
+        subtitle: [c.runLabel, c.publisher].filter(Boolean).join(' · '),
+        year: c.startYear,
+        mediaType: 'comic',
+        comicKind: c.comicKind || 'series',
+        comicRunLabel: c.runLabel,
+        comicPublisher: c.publisher,
+        comicSeriesWiki: c.wiki,
+        comicSeriesVolTitle: c.volTitle,
+        genres: c.genres,
+        rating: 4.4,
+        posterUrl: c.coverUrl,
+        backdropUrl: c.coverUrl,
+        overview: c.overview,
+        director: c.creator,
+        totalUnits: c.issueCount,
+      },
+      releaseDateIso: c.startYear ? `${c.startYear}-01-01` : undefined,
+      roleNote: kind === 'creator' ? c.creator || 'Creator' : c.runLabel || 'Featured',
+    }));
+  } catch {
+    return [];
+  }
+}
+
+async function fetchBookAuthorWorks(
+  authorName: string
+): Promise<Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }>> {
+  const out: Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }> = [];
+  const fields = 'key,title,author_name,first_publish_year,cover_i,isbn,publisher,number_of_pages_median';
+  try {
+    const [olRes, appleRes] = await Promise.allSettled([
+      fetch(
+        `https://openlibrary.org/search.json?author=${encodeURIComponent(
+          authorName
+        )}&sort=new&limit=15&fields=${fields}`,
+        { signal: AbortSignal.timeout(7000) }
+      ),
+      fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(
+          authorName
+        )}&media=ebook&attribute=authorTerm&limit=15&country=us`,
+        { signal: AbortSignal.timeout(6000) }
+      ),
+    ]);
+
+    if (appleRes.status === 'fulfilled' && appleRes.value.ok) {
+      const json = (await appleRes.value.json()) as {
+        results?: Array<{
+          trackId?: number;
+          trackName?: string;
+          artistName?: string;
+          releaseDate?: string;
+          artworkUrl100?: string;
+          description?: string;
+          genres?: string[];
+          averageUserRating?: number;
+        }>;
+      };
+      for (const r of json.results || []) {
+        if (!r.trackId || !r.trackName) continue;
+        if (
+          r.artistName &&
+          normalizeEntityName(r.artistName) !== normalizeEntityName(authorName) &&
+          !normalizeEntityName(r.artistName).includes(normalizeEntityName(authorName))
+        ) {
+          continue;
+        }
+        const cover = (r.artworkUrl100 || '').replace(/100x100bb/i, '600x900bb');
+        const y = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) || 0 : 0;
+        out.push({
+          live: {
+            domain: 'read',
+            kind: 'read',
+            id: `apple-book-${r.trackId}`,
+            source: 'openlibrary',
+            externalId: `apple-${r.trackId}`,
+            title: r.trackName,
+            year: y || new Date().getUTCFullYear(),
+            mediaType: 'novel',
+            genres: (r.genres || ['Fiction']).slice(0, 3),
+            rating: r.averageUserRating ? Number(r.averageUserRating.toFixed(1)) : 4.2,
+            posterUrl: cover,
+            backdropUrl: cover,
+            overview: (r.description || '').replace(/<[^>]+>/g, '').trim(),
+            director: r.artistName || authorName,
+            totalUnits: 24,
+            totalUnitsEstimated: true,
+          },
+          releaseDateIso: r.releaseDate ? r.releaseDate.slice(0, 10) : y ? `${y}-01-01` : undefined,
+          roleNote: 'Author',
+        });
+      }
+    }
+
+    if (olRes.status === 'fulfilled' && olRes.value.ok) {
+      const json = (await olRes.value.json()) as {
+        docs?: Array<{
+          key?: string;
+          title?: string;
+          author_name?: string[];
+          first_publish_year?: number;
+          cover_i?: number;
+          isbn?: string[];
+          number_of_pages_median?: number;
+        }>;
+      };
+      for (const d of json.docs || []) {
+        if (!d.key || !d.title) continue;
+        const poster = resolveOpenLibraryCoverFromIsbn(d.isbn, d.cover_i) || '';
+        if (!poster) continue;
+        const y = d.first_publish_year || 0;
+        const cleanIsbn = (d.isbn || []).find((i) => /^97[89]\d{10}$/.test(i.replace(/[^0-9]/g, '')));
+        out.push({
+          live: {
+            domain: 'read',
+            kind: 'read',
+            id: `ol-${d.key.replace('/works/', '')}`,
+            source: 'openlibrary',
+            externalId: d.key,
+            title: d.title,
+            year: y || new Date().getUTCFullYear(),
+            mediaType: 'novel',
+            genres: ['Fiction'],
+            rating: 4.1,
+            posterUrl: poster,
+            backdropUrl: poster,
+            overview: `${d.title} by ${d.author_name?.[0] || authorName}.`,
+            director: d.author_name?.[0] || authorName,
+            totalUnits: d.number_of_pages_median
+              ? Math.max(8, Math.min(80, Math.round(d.number_of_pages_median / 14)))
+              : 24,
+            totalUnitsEstimated: !d.number_of_pages_median,
+            ...(cleanIsbn ? { isbn: cleanIsbn } : {}),
+          },
+          releaseDateIso: y ? `${y}-01-01` : undefined,
+          roleNote: 'Author',
+        });
+      }
+    }
+  } catch {
+    // ignore partial failures
+  }
+  return out;
+}
+
+async function fetchTmdbSearchWorksForCharacter(
+  query: string
+): Promise<Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }>> {
+  try {
+    const res = await fetch(`/api/tmdb?action=search&q=${encodeURIComponent(query)}`, {
+      signal: AbortSignal.timeout(7000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      configured?: boolean;
+      results?: Array<{
+        id: number;
+        media_type: 'movie' | 'tv';
+        title?: string;
+        name?: string;
+        poster_path?: string;
+        backdrop_path?: string;
+        overview?: string;
+        release_date?: string;
+        first_air_date?: string;
+        vote_average?: number;
+        genre_ids?: number[];
+        original_language?: string;
+      }>;
+    };
+    if (!data.configured) return [];
+
+    return (data.results || [])
+      .filter((r) => (r.media_type === 'movie' || r.media_type === 'tv') && r.poster_path)
+      .slice(0, 15)
+      .map((r) => {
+        const isMovie = r.media_type === 'movie';
+        const rel = isMovie ? r.release_date || '' : r.first_air_date || '';
+        const y = rel ? Number(rel.slice(0, 4)) || 0 : 0;
+        const poster = `https://image.tmdb.org/t/p/w500${r.poster_path}`;
+        const isJaAnime = !isMovie && (r.genre_ids || []).includes(16) && r.original_language === 'ja';
+        return {
+          live: {
+            domain: 'watch',
+            kind: isMovie ? 'movie' : 'show',
+            id: isMovie ? `tmdb-movie-${r.id}` : `tmdb-tv-${r.id}`,
+            source: 'tmdb',
+            externalId: r.id,
+            title: (isMovie ? r.title : r.name) || '',
+            year: y || new Date().getUTCFullYear(),
+            mediaType: isJaAnime ? 'anime' : isMovie ? 'movie' : 'tv',
+            genres: [isJaAnime ? 'Anime' : isMovie ? 'Movie' : 'Series'],
+            rating: r.vote_average ? Number(r.vote_average.toFixed(1)) : 0,
+            posterUrl: poster,
+            backdropUrl: r.backdrop_path
+              ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}`
+              : poster,
+            overview: r.overview || '',
+          },
+          releaseDateIso: rel || (y ? `${y}-01-01` : undefined),
+          roleNote: 'Screen Appearance',
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+/** Resolves an entity's profile + canonicalized, library-linked chronological works (Newest -> Oldest). */
+export async function fetchEntityProfileAndWorks(
+  entity: EntityRef,
+  state: CueStoreState
+): Promise<EntityProfileResult> {
+  const slug = entity.canonicalId.split(':')[1] || '';
+  const localMatches = collectLocalLibraryWorksForEntity(entity, state);
+
+  const cacheKey = `${entity.canonicalId}::${entity.tmdbPersonId || ''}::${entity.anilistId || ''}::${entity.igdbCompanyName || ''}`;
+  const cached = entityWorksCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    // Re-reconcile inLibrary status cleanly against current state
+    return reconcileWorksWithLibrary(cached.data, localMatches, state);
+  }
+
+  const existingInflight = inflightEntityLoads.get(cacheKey);
+  if (existingInflight) {
+    const res = await existingInflight;
+    return reconcileWorksWithLibrary(res, localMatches, state);
+  }
+
+  const loadPromise = (async (): Promise<EntityProfileResult> => {
+    let avatarUrl = entity.avatarUrl;
+    let subtitle = entity.role;
+    const rawLiveEntries: Array<{
+      live: LiveSearchResult;
+      releaseDateIso?: string;
+      roleNote?: string;
+    }> = [];
+
+  const isAnimeSlug = ICONIC_ANIME_SLUGS.has(slug);
+  const isComicSlug = ICONIC_COMIC_SLUGS.has(slug);
+
+  const tasks: Array<Promise<void>> = [];
+
+  if (entity.kind === 'cast') {
+    tasks.push(
+      fetchTmdbPersonWorks(entity).then((res) => {
+        if (res.avatarUrl && !avatarUrl) avatarUrl = res.avatarUrl;
+        if (res.subtitle && !subtitle) subtitle = res.subtitle;
+        rawLiveEntries.push(...res.works);
+      })
+    );
+  } else if (entity.kind === 'creator') {
+    if (entity.domainHint === 'play' || entity.igdbCompanyName) {
+      tasks.push(
+        fetchIgdbCompanyWorks(entity.igdbCompanyName || entity.name).then((res) => {
+          if (res.avatarUrl && !avatarUrl) avatarUrl = res.avatarUrl;
+          rawLiveEntries.push(...res.works);
+        })
+      );
+    } else if (entity.domainHint === 'watch') {
+      if (entity.anilistId) {
+        tasks.push(
+          fetchAniListEntityWorks(entity).then((res) => {
+            if (res.avatarUrl && !avatarUrl) avatarUrl = res.avatarUrl;
+            if (res.subtitle && !subtitle) subtitle = res.subtitle;
+            rawLiveEntries.push(...res.works);
+          })
+        );
+      } else {
+        tasks.push(
+          fetchTmdbPersonWorks(entity).then((res) => {
+            if (res.avatarUrl && !avatarUrl) avatarUrl = res.avatarUrl;
+            if (res.subtitle && !subtitle) subtitle = res.subtitle;
+            rawLiveEntries.push(...res.works);
+          })
+        );
+      }
+    } else {
+      // Read creator: manga staff vs comic writer/artist vs novel author
+      if (entity.anilistId || /mangaka/i.test(entity.role || '')) {
+        tasks.push(
+          fetchAniListEntityWorks(entity).then((res) => {
+            if (res.avatarUrl && !avatarUrl) avatarUrl = res.avatarUrl;
+            if (res.subtitle && !subtitle) subtitle = res.subtitle;
+            rawLiveEntries.push(...res.works);
+          })
+        );
+      }
+      if (entity.comicWiki || /writer|artist|penciller|creator/i.test(entity.role || '')) {
+        tasks.push(
+          fetchComicEntityWorks('creator', entity.name).then((items) => {
+            rawLiveEntries.push(...items);
+          })
+        );
+      }
+      if (!entity.anilistId) {
+        tasks.push(
+          fetchBookAuthorWorks(entity.name).then((items) => {
+            rawLiveEntries.push(...items);
+          })
+        );
+      }
+    }
+  } else {
+    // Character
+    if (entity.anilistId || isAnimeSlug || /main|supporting/i.test(entity.role || '')) {
+      tasks.push(
+        fetchAniListEntityWorks(entity).then((res) => {
+          if (res.avatarUrl && !avatarUrl) avatarUrl = res.avatarUrl;
+          rawLiveEntries.push(...res.works);
+        })
+      );
+    }
+    if (entity.comicWiki || isComicSlug) {
+      tasks.push(
+        fetchComicEntityWorks('character', entity.name).then((items) => {
+          rawLiveEntries.push(...items);
+        })
+      );
+    }
+    if (
+      isComicSlug ||
+      (!entity.anilistId && !isAnimeSlug && entity.domainHint === 'watch')
+    ) {
+      tasks.push(
+        fetchTmdbSearchWorksForCharacter(entity.name).then((items) => {
+          rawLiveEntries.push(...items);
+        })
+      );
+    }
+  }
+
+    await Promise.allSettled(tasks);
+
+    const baseResult: EntityProfileResult = {
+      entity,
+      avatarUrl,
+      subtitle,
+      works: rawLiveEntries.map((e) => ({
+        workKey: canonicalLiveWorkKey(e.live),
+        domain: e.live.domain,
+        kind: e.live.kind,
+        mediaType: e.live.mediaType,
+        title: e.live.title,
+        year: e.live.year,
+        releaseDateIso: e.releaseDateIso,
+        posterUrl: e.live.posterUrl,
+        roleNote: e.roleNote,
+        rating: e.live.rating || undefined,
+        inLibrary: false,
+        liveItem: e.live,
+      })),
+    };
+
+    if (rawLiveEntries.length > 0) {
+      entityWorksCache.set(cacheKey, { ts: Date.now(), data: baseResult });
+    }
+    return baseResult;
+  })();
+
+  inflightEntityLoads.set(cacheKey, loadPromise);
+  try {
+    const resolved = await loadPromise;
+    return reconcileWorksWithLibrary(resolved, localMatches, state);
+  } finally {
+    if (inflightEntityLoads.get(cacheKey) === loadPromise) {
+      inflightEntityLoads.delete(cacheKey);
+    }
+  }
+}
+
+function canonicalLiveWorkKey(live: LiveSearchResult): string {
+  if (live.source === 'tmdb') return `tmdb:${live.kind}:${live.externalId}`;
+  if (live.source === 'anilist') return `anilist:${live.kind}:${live.externalId}`;
+  if (live.igdbId) return `igdb:${live.igdbId}`;
+  if (live.isbn) return `isbn:${live.isbn}`;
+  if (live.comicSeriesWiki && live.comicSeriesVolTitle) {
+    return `comic:${live.comicSeriesWiki}:${live.comicSeriesVolTitle.toLowerCase()}`;
+  }
+  return `${live.domain}:${live.kind}:${normalizeEntityName(live.title)}:${live.year || 'x'}`;
+}
+
+function reconcileWorksWithLibrary(
+  base: EntityProfileResult,
+  localMatches: ReturnType<typeof collectLocalLibraryWorksForEntity>,
+  state: CueStoreState
+): EntityProfileResult {
+  const byKey = new Map<string, EntityWorkItem>();
+
+  const getStatusForId = (kind: EntityWorkItem['kind'], id: string) => {
+    if (kind === 'show') {
+      const p = state.showProgress[id];
+      return { status: p?.status, rating: p?.rating };
+    }
+    if (kind === 'movie') {
+      const p = state.movieProgress[id];
+      return { status: p?.status, rating: p?.rating };
+    }
+    if (kind === 'read') {
+      const p = state.readProgress[id];
+      return { status: p?.status, rating: p?.rating };
+    }
+    const p = state.gameProgress[id];
+    return { status: p?.status, rating: p?.rating };
+  };
+
+  for (const lm of localMatches) {
+    const key = `lib:${lm.kind}:${lm.id}`;
+    byKey.set(key, {
+      workKey: key,
+      domain: lm.domain,
+      kind: lm.kind,
+      mediaType: lm.mediaType,
+      title: lm.title,
+      year: lm.year,
+      releaseDateIso: lm.year ? `${lm.year}-01-01` : undefined,
+      posterUrl: lm.posterUrl,
+      roleNote: lm.roleNote,
+      inLibrary: true,
+      libraryId: lm.id,
+      libraryStatus: lm.libraryStatus,
+      libraryRating: lm.libraryRating,
+    });
+  }
+
+  for (const w of base.works) {
+    const matchedId = w.liveItem ? findAnyStoredIdForLiveResult(state, w.liveItem) : w.libraryId;
+    const isBookmarked = matchedId
+      ? w.kind === 'show'
+        ? Boolean(state.showProgress[matchedId]?.bookmarked)
+        : w.kind === 'movie'
+          ? Boolean(state.movieProgress[matchedId])
+          : w.kind === 'read'
+            ? Boolean(state.readProgress[matchedId]?.bookmarked)
+            : Boolean(state.gameProgress[matchedId]?.bookmarked)
+      : false;
+
+    const dedupeKey = matchedId && isBookmarked ? `lib:${w.kind}:${matchedId}` : w.workKey;
+    const existing = byKey.get(dedupeKey);
+    const libMeta = matchedId ? getStatusForId(w.kind, matchedId) : undefined;
+
+    if (existing) {
+      byKey.set(dedupeKey, {
+        ...existing,
+        posterUrl: existing.posterUrl || w.posterUrl,
+        releaseDateIso: w.releaseDateIso || existing.releaseDateIso,
+        year: existing.year || w.year,
+        roleNote: existing.roleNote || w.roleNote,
+        rating: existing.rating || w.rating,
+        liveItem: existing.liveItem || w.liveItem,
+        inLibrary: existing.inLibrary || isBookmarked,
+        libraryId: existing.libraryId || (isBookmarked ? matchedId : undefined),
+        libraryStatus: existing.libraryStatus || libMeta?.status,
+        libraryRating: existing.libraryRating ?? libMeta?.rating,
+      });
+      continue;
+    }
+
+    // Secondary fuzzy collapse by domain + normalized title + close year so Apple Books & Open Library don't duplicate
+    const fuzzKey = Array.from(byKey.values()).find(
+      (ex) =>
+        ex.domain === w.domain &&
+        ex.kind === w.kind &&
+        normalizeEntityName(ex.title) === normalizeEntityName(w.title) &&
+        (!ex.year || !w.year || Math.abs(ex.year - w.year) <= 1)
+    )?.workKey;
+
+    if (fuzzKey) {
+      const prev = byKey.get(fuzzKey)!;
+      byKey.set(fuzzKey, {
+        ...prev,
+        posterUrl: prev.posterUrl || w.posterUrl,
+        releaseDateIso: prev.releaseDateIso || w.releaseDateIso,
+        roleNote: prev.roleNote || w.roleNote,
+        liveItem: prev.liveItem || w.liveItem,
+      });
+      continue;
+    }
+
+    byKey.set(dedupeKey, {
+      ...w,
+      inLibrary: isBookmarked,
+      libraryId: isBookmarked ? matchedId : undefined,
+      libraryStatus: isBookmarked ? libMeta?.status : undefined,
+      libraryRating: isBookmarked ? libMeta?.rating : undefined,
+    });
+  }
+
+  const works = Array.from(byKey.values()).sort((a, b) => {
+    const yA = a.releaseDateIso || (a.year ? `${a.year}-01-01` : '0000-00-00');
+    const yB = b.releaseDateIso || (b.year ? `${b.year}-01-01` : '0000-00-00');
+    if (yB !== yA) return yB.localeCompare(yA);
+    return (b.inLibrary ? 1 : 0) - (a.inLibrary ? 1 : 0);
+  });
+
+  return {
+    entity: base.entity,
+    avatarUrl: base.avatarUrl,
+    subtitle: base.subtitle,
+    works,
+  };
+}
