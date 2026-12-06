@@ -36,8 +36,11 @@ import {
 import { useCueStore } from '../store/useCueStore';
 import { resolveComicEditionCover } from '../utils/editions';
 import {
+  collectReadItemIsbns,
   findAnyStoredIdForLiveResult,
+  findComicEditionMatchForIsbn,
   findMatchingLibraryIdForLiveResult,
+  type ComicIsbnEditionMatch,
 } from '../utils/libraryIdentity';
 import { cleanDisplayGenres } from '../utils/stats';
 
@@ -135,6 +138,9 @@ export function SearchView({
     toggleReadBookmark,
     toggleGameBookmark,
     createCustomList,
+    selectComicEdition,
+    setMediaOwnership,
+    showToast,
   } = useCueStore();
 
   const [query, setQuery] = useState<string>(() => sessionSearchState.query);
@@ -158,6 +164,12 @@ export function SearchView({
     () => (subView === 'collection' ? sessionSearchState.expandedCollection : null)
   );
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [pendingIsbnEditionMatch, setPendingIsbnEditionMatch] = useState<{
+    match: ComicIsbnEditionMatch;
+    liveItem: LiveSearchResult;
+    andAdd: boolean;
+  } | null>(null);
+  const [markMatchedOwned, setMarkMatchedOwned] = useState(true);
   const [customComicOpen, setCustomComicOpen] = useState(false);
   const [customComicTitle, setCustomComicTitle] = useState('');
   const [customComicPub, setCustomComicPub] = useState('');
@@ -371,10 +383,13 @@ export function SearchView({
     }
 
     if (scope === 'all' || scope === 'read') {
+      const qIsbn = extractIsbnFromInput(query);
       for (const id of state.readOrder) {
         const r = state.readItems[id];
         if (!r || !state.readProgress[r.id]?.bookmarked) continue;
+        const isbnHit = qIsbn ? collectReadItemIsbns(r).includes(qIsbn) : false;
         if (
+          !isbnHit &&
           !matchesQ(`${r.title} ${r.year} ${r.comicRunLabel || ''}`) &&
           !matchesQ(r.title) &&
           !matchesQ(r.creator) &&
@@ -455,6 +470,8 @@ export function SearchView({
     for (const r of liveResults) {
       if (!isIsbnQuery && scope !== 'all' && r.domain !== scope) continue;
       if (localIds.has(r.id)) continue;
+      const matchedLibId = findMatchingLibraryIdForLiveResult(state, r);
+      if (matchedLibId && localIds.has(matchedLibId)) continue;
       const key =
         r.domain === 'read'
           ? r.comicKind === 'series'
@@ -471,18 +488,27 @@ export function SearchView({
     }
 
     return filtered;
-  }, [liveResults, localMatches, scope]);
+  }, [liveResults, localMatches, scope, query, state]);
 
   const isLiveItemInLibrary = (item: LiveSearchResult): boolean => {
     return Boolean(findMatchingLibraryIdForLiveResult(state, item));
   };
 
-  const handleOpenLiveResult = async (item: LiveSearchResult, andAdd = false) => {
+  const handleOpenLiveResult = async (
+    item: LiveSearchResult,
+    andAdd = false,
+    bypassEditionPrompt = false
+  ) => {
     if (!andAdd && !subView) {
       sessionSearchState.scrollY = window.scrollY;
     }
 
-    const existingId = findAnyStoredIdForLiveResult(state, item);
+    const existingId =
+      bypassEditionPrompt && item.kind === 'read'
+        ? state.readItems[item.id]
+          ? item.id
+          : undefined
+        : findAnyStoredIdForLiveResult(state, item);
 
     if (item.kind === 'movie') {
       const targetId = existingId;
@@ -532,6 +558,27 @@ export function SearchView({
     }
 
     if (item.kind === 'read') {
+      if (!bypassEditionPrompt && item.isbn && item.mediaType === 'comic') {
+        const isbnMatch = findComicEditionMatchForIsbn(state, item);
+        if (isbnMatch) {
+          if (isbnMatch.alreadyOnEdition) {
+            showToast(
+              `Already in library · ${isbnMatch.matchedEdition.shortLabel || isbnMatch.existingItem.title}`
+            );
+            if (!andAdd) {
+              pushRoute({ view: 'read-detail', readId: isbnMatch.existingId });
+            }
+            return;
+          }
+          setMarkMatchedOwned(true);
+          setPendingIsbnEditionMatch({
+            match: isbnMatch,
+            liveItem: item,
+            andAdd,
+          });
+          return;
+        }
+      }
       const targetId = existingId;
       if (targetId && state.readItems[targetId]) {
         if (andAdd) {
@@ -1435,6 +1482,140 @@ export function SearchView({
         onClose={() => setScannerOpen(false)}
         onDetected={handleIsbnScanned}
       />
+
+      {pendingIsbnEditionMatch && (
+        <div
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/75 backdrop-blur-sm p-0 md:p-4"
+          onClick={() => setPendingIsbnEditionMatch(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full md:max-w-md bg-surface-raised border border-white/10 rounded-t-[26px] md:rounded-[24px] p-5 shadow-2xl space-y-4 animate-sheet-up"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-read">
+                  Already in your library
+                </p>
+                <h3 className="font-display font-bold text-lg text-ink mt-0.5">
+                  Switch edition instead of duplicating?
+                </h3>
+                <p className="text-xs text-ink-dim mt-1">
+                  This ISBN matches{' '}
+                  <span className="text-ink font-semibold">
+                    {pendingIsbnEditionMatch.match.existingItem.title}
+                  </span>{' '}
+                  already tracked in your Read library.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingIsbnEditionMatch(null)}
+                aria-label="Close"
+                className="h-8 w-8 rounded-full bg-white/8 flex items-center justify-center text-ink-dim hover:text-ink shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="rounded-2xl bg-surface border border-white/[0.08] p-2.5 flex items-center gap-2.5 min-w-0">
+                <div className="w-10 aspect-[2/3] rounded-lg overflow-hidden bg-background shrink-0">
+                  <MediaImage
+                    src={resolveComicEditionCover(
+                      pendingIsbnEditionMatch.match.existingItem,
+                      pendingIsbnEditionMatch.match.existingProgress?.edition,
+                      pendingIsbnEditionMatch.match.existingProgress
+                    )}
+                    alt={pendingIsbnEditionMatch.match.existingItem.title}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-ink-faint">
+                    Current
+                  </p>
+                  <p className="text-xs font-semibold text-ink truncate">
+                    {pendingIsbnEditionMatch.match.existingProgress?.editionTitle ||
+                      pendingIsbnEditionMatch.match.existingProgress?.edition ||
+                      'Single Issues'}
+                  </p>
+                  <p className="text-[11px] text-ink-dim tabular-nums">
+                    {pendingIsbnEditionMatch.match.existingItem.totalUnits} issues
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-surface border border-read/40 p-2.5 flex items-center gap-2.5 min-w-0">
+                <div className="w-10 aspect-[2/3] rounded-lg overflow-hidden bg-background shrink-0">
+                  <MediaImage
+                    src={
+                      pendingIsbnEditionMatch.match.matchedEdition.coverUrl ||
+                      pendingIsbnEditionMatch.liveItem.posterUrl
+                    }
+                    alt={pendingIsbnEditionMatch.match.matchedEdition.title}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-read">
+                    Scanned ISBN
+                  </p>
+                  <p className="text-xs font-semibold text-ink truncate">
+                    {pendingIsbnEditionMatch.match.matchedEdition.shortLabel ||
+                      pendingIsbnEditionMatch.match.matchedEdition.title}
+                  </p>
+                  <p className="text-[11px] text-ink-dim tabular-nums">
+                    {pendingIsbnEditionMatch.match.matchedEdition.issueCount} issues
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-ink-dim cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={markMatchedOwned}
+                onChange={(e) => setMarkMatchedOwned(e.target.checked)}
+                className="rounded border-white/20 bg-background text-brand focus:ring-brand"
+              />
+              <span>Mark as Owned in Collection</span>
+            </label>
+
+            <div className="space-y-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const { match } = pendingIsbnEditionMatch;
+                  selectComicEdition(match.existingId, match.matchedEdition);
+                  if (markMatchedOwned) {
+                    setMediaOwnership('read', match.existingId, 'owned');
+                  }
+                  setPendingIsbnEditionMatch(null);
+                  pushRoute({ view: 'read-detail', readId: match.existingId });
+                }}
+                className="w-full py-2.5 rounded-full bg-brand text-brand-ink text-sm font-semibold hover:opacity-95 transition-opacity"
+              >
+                Switch to{' '}
+                {pendingIsbnEditionMatch.match.matchedEdition.shortLabel ||
+                  pendingIsbnEditionMatch.match.matchedEdition.title}{' '}
+                (keeps progress)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const ctx = pendingIsbnEditionMatch;
+                  setPendingIsbnEditionMatch(null);
+                  void handleOpenLiveResult(ctx.liveItem, ctx.andAdd, true);
+                }}
+                className="w-full py-2 rounded-full bg-surface border border-white/12 text-xs font-semibold text-ink-dim hover:text-ink transition-colors"
+              >
+                Add as separate item instead
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

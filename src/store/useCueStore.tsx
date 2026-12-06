@@ -134,6 +134,7 @@ import {
   getShowCalculatedAverage,
   roundRatingTenth,
 } from '../utils/ratings';
+import { findComicEditionMatchForIsbn } from '../utils/libraryIdentity';
 import {
   cleanDisplayGenres,
   formatEpisodeCode,
@@ -439,6 +440,7 @@ interface CueContextValue {
       year?: number;
       wiki?: ComicWikiSlug;
       collectionPageTitle?: string;
+      forceTotalUnits?: boolean;
     }
   ) => void;
   patchReadIssueMeta: (
@@ -480,6 +482,7 @@ interface CueContextValue {
     }
   ) => void;
   updateReadFormat: (readId: string, format: ReadItem['format']) => void;
+  mergeDuplicateReadItem: (primaryId: string, duplicateId: string) => void;
   autoClassifyReadLibrary: () => { comics: number; manga: number };
   resetReadProgress: (readId: string) => void;
 
@@ -4018,6 +4021,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           editions: nextEditionsList,
           baseTotalUnits: item.baseTotalUnits ?? item.totalUnits,
           totalUnits: Math.max(1, nextTotal),
+          ...(nextTotal !== item.totalUnits ? { issueDetailsKey: undefined } : {}),
         },
       },
       readProgress: {
@@ -4188,6 +4192,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         year?: number;
         wiki?: ComicWikiSlug;
         collectionPageTitle?: string;
+        forceTotalUnits?: boolean;
       }
     ) => {
       commitState((prev) => {
@@ -4200,15 +4205,15 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
           isCollectedComicItem(item) && (!prog?.edition || prog.edition === 'digital') && !prog?.editionId;
         const nextTotal =
           resolvedTotalUnits && resolvedTotalUnits > 0
-            ? isDefaultSeriesEdition
-              ? Math.max(item.totalUnits, resolvedTotalUnits)
-              : isCollectionDefault
-                ? resolvedTotalUnits
+            ? metaPatch?.forceTotalUnits || isCollectionDefault
+              ? resolvedTotalUnits
+              : isDefaultSeriesEdition
+                ? Math.max(item.totalUnits, resolvedTotalUnits)
                 : item.totalUnits
             : item.totalUnits;
 
         const patchedCover =
-          isCollectionDefault &&
+          (isCollectionDefault || metaPatch?.forceTotalUnits) &&
           metaPatch?.coverUrl &&
           (!item.coverUrl || item.id.startsWith('imp-read-') || /openlibrary\.org/i.test(item.coverUrl))
             ? metaPatch.coverUrl
@@ -4218,8 +4223,11 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         const updatedItem: ReadItem = {
           ...item,
           totalUnits: nextTotal,
+          ...(metaPatch?.forceTotalUnits ? { totalUnitsSource: 'api' as const } : {}),
           baseTotalUnits:
-            (isDefaultSeriesEdition || isCollectionDefault) && resolvedTotalUnits && resolvedTotalUnits > 0
+            (isDefaultSeriesEdition || isCollectionDefault || metaPatch?.forceTotalUnits) &&
+            resolvedTotalUnits &&
+            resolvedTotalUnits > 0
               ? nextTotal
               : item.baseTotalUnits,
           ...(patchedCover ? { coverUrl: patchedCover, backdropUrl: patchedCover } : {}),
@@ -4582,6 +4590,204 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
       if (movedTitle) {
         const label = format === 'comic' ? 'Comics' : format === 'manga' ? 'Manga' : 'Novels';
         showToast(`Moved "${movedTitle}" to ${label}`);
+      }
+    },
+    [showToast]
+  );
+
+  const mergeDuplicateReadItem = useCallback(
+    (primaryId: string, duplicateId: string) => {
+      if (!primaryId || !duplicateId || primaryId === duplicateId) return;
+      let mergedTitle = '';
+      commitState((prev) => {
+        const primary = prev.readItems[primaryId];
+        const dup = prev.readItems[duplicateId];
+        if (!primary || !dup) return prev;
+
+        mergedTitle = primary.title;
+        const pProg = prev.readProgress[primaryId];
+        const dProg = prev.readProgress[duplicateId];
+
+        const dupEditionRecs: ComicEditionRecord[] = [...(dup.editions || [])];
+        const dupIsbn = extractReadItemIsbn(dup);
+        if (dupIsbn && !dupEditionRecs.some((e) => e.isbn === dupIsbn)) {
+          dupEditionRecs.push({
+            id: `isbn-${dupIsbn}`,
+            format: dup.totalUnits >= 20 ? 'omnibus' : /\bcompact\b/i.test(dup.title) ? 'compact' : 'tpb',
+            category: dup.totalUnits >= 20 ? 'hardcover' : /\bcompact\b/i.test(dup.title) ? 'compact' : 'tpb',
+            title: dup.title,
+            shortLabel: /\bcompact\b/i.test(dup.title) ? 'DC Compact TPB' : 'Collected Edition',
+            subtitle: dup.overview?.slice(0, 90) || `ISBN ${dupIsbn}`,
+            issueCount: Math.max(1, dup.totalUnits),
+            coverUrl: dup.coverUrl || undefined,
+            year: dup.year,
+            publisher: dup.comicPublisher,
+            isbn: dupIsbn,
+            source: 'openlibrary',
+          });
+        }
+
+        const mergedEditions = mergeComicEditionCatalog(primary.editions || [], dupEditionRecs);
+        const dupHasRicherTotal = dup.totalUnits > primary.totalUnits;
+        const adoptedEditionRec =
+          dupHasRicherTotal && dupEditionRecs.length > 0 ? dupEditionRecs[0] : undefined;
+        const resolvedTotalUnits = dupHasRicherTotal ? dup.totalUnits : primary.totalUnits;
+        const mergedIssueDetails =
+          primary.issueDetails || dup.issueDetails
+            ? dupHasRicherTotal
+              ? { ...(primary.issueDetails || {}), ...(dup.issueDetails || {}) }
+              : { ...(dup.issueDetails || {}), ...(primary.issueDetails || {}) }
+            : undefined;
+
+        const updatedPrimary: ReadItem = {
+          ...primary,
+          totalUnits: resolvedTotalUnits,
+          baseTotalUnits: Math.max(primary.baseTotalUnits ?? primary.totalUnits, dup.baseTotalUnits ?? dup.totalUnits),
+          coverUrl: dupHasRicherTotal && dup.coverUrl ? dup.coverUrl : primary.coverUrl || dup.coverUrl,
+          backdropUrl: dupHasRicherTotal && dup.backdropUrl ? dup.backdropUrl : primary.backdropUrl || dup.backdropUrl,
+          isbn: primary.isbn || dup.isbn,
+          comicPublisher: dup.comicPublisher || primary.comicPublisher,
+          editions: mergedEditions.length > 0 ? mergedEditions : primary.editions,
+          ...(mergedIssueDetails ? { issueDetails: mergedIssueDetails } : {}),
+        };
+
+        const pCompleted = getCompletedReadUnits(updatedPrimary, pProg);
+        const dCompleted = getCompletedReadUnits(dup, dProg);
+        const unionCompleted = Array.from(new Set([...pCompleted, ...dCompleted])).sort((a, b) => a - b);
+
+        const baseProg: ReadProgress = {
+          status: pProg?.status || dProg?.status || 'want_to_read',
+          currentUnit: Math.max(pProg?.currentUnit || 0, dProg?.currentUnit || 0, unionCompleted.length),
+          maxCompletedUnit: Math.max(
+            pProg?.maxCompletedUnit || 0,
+            dProg?.maxCompletedUnit || 0,
+            unionCompleted[unionCompleted.length - 1] || 0
+          ),
+          rereadCount: Math.max(pProg?.rereadCount || 0, dProg?.rereadCount || 0),
+          bookmarked: true,
+          edition:
+            adoptedEditionRec?.category ||
+            (dupHasRicherTotal ? dProg?.edition || pProg?.edition : pProg?.edition || dProg?.edition),
+          editionId:
+            adoptedEditionRec?.id ||
+            (dupHasRicherTotal ? dProg?.editionId || pProg?.editionId : pProg?.editionId || dProg?.editionId),
+          editionTitle:
+            adoptedEditionRec?.shortLabel ||
+            adoptedEditionRec?.title ||
+            (dupHasRicherTotal
+              ? dProg?.editionTitle || pProg?.editionTitle
+              : pProg?.editionTitle || dProg?.editionTitle),
+          editionCoverUrl:
+            adoptedEditionRec?.coverUrl ||
+            (dupHasRicherTotal
+              ? dProg?.editionCoverUrl || pProg?.editionCoverUrl
+              : pProg?.editionCoverUrl || dProg?.editionCoverUrl),
+          lastReadAt:
+            [pProg?.lastReadAt, dProg?.lastReadAt].filter(Boolean).sort().pop() ||
+            new Date().toISOString(),
+          finishedAt: [pProg?.finishedAt, dProg?.finishedAt].filter(Boolean).sort().pop(),
+          completedRuns:
+            (pProg?.completedRuns?.length || 0) >= (dProg?.completedRuns?.length || 0)
+              ? pProg?.completedRuns
+              : dProg?.completedRuns,
+          rating: pProg?.rating ?? dProg?.rating,
+          ratingSource: pProg?.rating !== undefined ? pProg.ratingSource : dProg?.ratingSource,
+          unitRatings:
+            pProg?.unitRatings || dProg?.unitRatings
+              ? { ...(dProg?.unitRatings || {}), ...(pProg?.unitRatings || {}) }
+              : undefined,
+          unitFinishedAt:
+            pProg?.unitFinishedAt || dProg?.unitFinishedAt
+              ? { ...(dProg?.unitFinishedAt || {}), ...(pProg?.unitFinishedAt || {}) }
+              : undefined,
+          ownership: pProg?.ownership || dProg?.ownership,
+          collectionNote: pProg?.collectionNote || dProg?.collectionNote,
+          collection:
+            pProg?.collection || dProg?.collection
+              ? { ...(dProg?.collection || {}), ...(pProg?.collection || {}) }
+              : undefined,
+          unitOwnership:
+            pProg?.unitOwnership || dProg?.unitOwnership
+              ? { ...(dProg?.unitOwnership || {}), ...(pProg?.unitOwnership || {}) }
+              : undefined,
+          unitVariantNotes:
+            pProg?.unitVariantNotes || dProg?.unitVariantNotes
+              ? { ...(dProg?.unitVariantNotes || {}), ...(pProg?.unitVariantNotes || {}) }
+              : undefined,
+          ownedEditionIds: Array.from(
+            new Set([...(pProg?.ownedEditionIds || []), ...(dProg?.ownedEditionIds || [])])
+          ),
+          wishlistEditionIds: Array.from(
+            new Set([...(pProg?.wishlistEditionIds || []), ...(dProg?.wishlistEditionIds || [])])
+          ),
+          mood: pProg?.mood || dProg?.mood,
+        };
+
+        const normalizedProg = normalizeReadProgress(
+          updatedPrimary,
+          baseProg.currentUnit,
+          baseProg,
+          unionCompleted
+        );
+
+        const nextReadItems = { ...prev.readItems, [primaryId]: updatedPrimary };
+        delete nextReadItems[duplicateId];
+
+        const nextReadProgress = { ...prev.readProgress, [primaryId]: normalizedProg };
+        delete nextReadProgress[duplicateId];
+
+        const nextReadOrder = prev.readOrder.filter((id) => id !== duplicateId);
+        const nextHistory = (prev.history || []).map((h) =>
+          h.mediaKind === 'read' && h.mediaId === duplicateId
+            ? { ...h, mediaId: primaryId, title: updatedPrimary.title, posterUrl: updatedPrimary.coverUrl }
+            : h
+        );
+        const nextJournal = (prev.journalEntries || []).map((j) =>
+          (j.mediaKind === 'comic' || j.mediaKind === 'novel' || j.mediaKind === 'manga') &&
+          j.mediaId === duplicateId
+            ? {
+                ...j,
+                mediaId: primaryId,
+                mediaTitle: updatedPrimary.title,
+                mediaPoster: updatedPrimary.coverUrl,
+              }
+            : j
+        );
+        const nextLists = (prev.lists || []).map((list) => {
+          const hasDup = list.items.some((it) => it.kind === 'read' && it.id === duplicateId);
+          const hasPri = list.items.some((it) => it.kind === 'read' && it.id === primaryId);
+          const nextItems = hasDup
+            ? list.items
+                .map((it) =>
+                  it.kind === 'read' && it.id === duplicateId ? { ...it, id: primaryId } : it
+                )
+                .filter(
+                  (it, idx, arr) =>
+                    !(hasPri && it.kind === 'read' && it.id === primaryId && arr.findIndex((x) => x.kind === 'read' && x.id === primaryId) !== idx)
+                )
+            : list.items;
+          const nextSteps = list.steps?.map((s) =>
+            s.readItemId === duplicateId ? { ...s, readItemId: primaryId } : s
+          );
+          return {
+            ...list,
+            items: nextItems,
+            ...(nextSteps ? { steps: nextSteps } : {}),
+          };
+        });
+
+        return {
+          ...prev,
+          readItems: nextReadItems,
+          readProgress: nextReadProgress,
+          readOrder: nextReadOrder,
+          history: nextHistory,
+          journalEntries: nextJournal,
+          lists: nextLists,
+        };
+      });
+      if (mergedTitle) {
+        showToast(`Merged duplicate into ${mergedTitle}`);
       }
     },
     [showToast]
@@ -6963,8 +7169,15 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         try {
           const matches = await searchByIsbn(entry.isbn);
           if (matches.length > 0) {
-            const hydrated = await hydrateLiveReadItem(matches[0]);
-            addLiveReadToStore(hydrated, 'want_to_read', true);
+            const edMatch = findComicEditionMatchForIsbn(stateRef.current, matches[0]);
+            if (edMatch) {
+              if (!edMatch.alreadyOnEdition) {
+                selectComicEdition(edMatch.existingId, edMatch.matchedEdition);
+              }
+            } else {
+              const hydrated = await hydrateLiveReadItem(matches[0]);
+              addLiveReadToStore(hydrated, 'want_to_read', true);
+            }
             resolvedIsbns.add(entry.isbn);
             resolvedCount += 1;
           }
@@ -6982,7 +7195,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
       flushingIsbnRef.current = false;
     }
     return resolvedCount;
-  }, [addLiveReadToStore]);
+  }, [addLiveReadToStore, selectComicEdition]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -8486,6 +8699,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         updateReadTotalUnits,
         updateReadMetadata,
         updateReadFormat,
+        mergeDuplicateReadItem,
         autoClassifyReadLibrary,
         resetReadProgress,
         logGameSession,

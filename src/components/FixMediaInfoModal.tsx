@@ -51,6 +51,7 @@ export function FixMediaInfoModal({
   refreshLabel,
   autoExpandDetails = false,
   onRefreshLive,
+  onResolveCollectsManifest,
   onOpenChapterFinder,
   chapterFinderLabel,
   onSave,
@@ -71,6 +72,7 @@ export function FixMediaInfoModal({
   refreshLabel?: string;
   autoExpandDetails?: boolean;
   onRefreshLive?: () => Promise<FixMediaRefreshResult | null>;
+  onResolveCollectsManifest?: (collectsText: string) => Promise<FixMediaRefreshResult | null>;
   onOpenChapterFinder?: () => void;
   chapterFinderLabel?: string;
   onSave: (patch: FixMediaSavePatch) => void;
@@ -78,6 +80,9 @@ export function FixMediaInfoModal({
   const [countDraft, setCountDraft] = useState(String(currentTotal));
   const [pasteDraft, setPasteDraft] = useState('');
   const [pasteStatus, setPasteStatus] = useState<string | null>(null);
+  const [collectsDraft, setCollectsDraft] = useState('');
+  const [resolvingCollects, setResolvingCollects] = useState(false);
+  const [collectsStatus, setCollectsStatus] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshFeedback, setRefreshFeedback] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(autoExpandDetails);
@@ -95,6 +100,9 @@ export function FixMediaInfoModal({
     setCountDraft(currentTotal > 0 ? String(currentTotal) : '');
     setPasteDraft('');
     setPasteStatus(null);
+    setCollectsDraft('');
+    setResolvingCollects(false);
+    setCollectsStatus(null);
     setRefreshing(false);
     setRefreshFeedback(null);
     setDetailsOpen(Boolean(autoExpandDetails));
@@ -164,6 +172,30 @@ export function FixMediaInfoModal({
       setPasteStatus(`Found ${extracted.toLocaleString()} ${unitLabel}`);
     } else {
       setPasteStatus(`Couldn't find a ${unitLabel} count in that snippet.`);
+    }
+  };
+
+  const handleResolveCollects = async () => {
+    if (!onResolveCollectsManifest || !collectsDraft.trim() || resolvingCollects) return;
+    setResolvingCollects(true);
+    setCollectsStatus(null);
+    try {
+      const res = await onResolveCollectsManifest(collectsDraft.trim());
+      if (res && res.total && res.total > 0) {
+        setCountDraft(String(res.total));
+        const srcBit = res.sourceLabel ? ` (${res.sourceLabel})` : '';
+        setCollectsStatus(
+          res.message || `Resolved ${res.total.toLocaleString()} ${unitLabel} with covers${srcBit}.`
+        );
+      } else {
+        setCollectsStatus(
+          res?.message || 'Could not resolve matching issues from that list — check series titles & ranges.'
+        );
+      }
+    } catch {
+      setCollectsStatus('Could not reach comic sources right now — check spelling and try again.');
+    } finally {
+      setResolvingCollects(false);
     }
   };
 
@@ -387,6 +419,48 @@ export function FixMediaInfoModal({
               </div>
               {pasteStatus && <p className="text-[11px] text-ink-dim">{pasteStatus}</p>}
             </div>
+
+            {onResolveCollectsManifest && (
+              <div className="rounded-2xl bg-surface border border-white/[0.08] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="fix-collects-manifest"
+                    className="text-xs font-semibold text-ink"
+                  >
+                    Issues collected (paste manifest)
+                  </label>
+                  <span className="text-[10.5px] text-ink-faint">Fetches real issue covers</span>
+                </div>
+                <textarea
+                  id="fix-collects-manifest"
+                  rows={2}
+                  value={collectsDraft}
+                  onChange={(e) => {
+                    setCollectsDraft(e.target.value);
+                    if (collectsStatus) setCollectsStatus(null);
+                  }}
+                  placeholder="e.g. The Flash: Rebirth #1–6, The Flash (2010) #1–7"
+                  className="w-full rounded-xl bg-background border border-white/12 px-3 py-2 text-xs text-ink placeholder:text-ink-faint outline-none focus:border-brand resize-none"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-ink-faint leading-snug">
+                    Include series name, optional year/vol, and `#start–end`.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleResolveCollects}
+                    disabled={!collectsDraft.trim() || resolvingCollects}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-brand/15 border border-brand/35 text-xs font-semibold text-brand hover:bg-brand/25 disabled:opacity-40 shrink-0"
+                  >
+                    {resolvingCollects && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Resolve issues</span>
+                  </button>
+                </div>
+                {collectsStatus && (
+                  <p className="text-[11px] text-ink-dim leading-snug">{collectsStatus}</p>
+                )}
+              </div>
+            )}
           </>
         )}
 

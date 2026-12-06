@@ -1,5 +1,16 @@
 import type { LiveSearchResult } from '../services/mediaApi';
-import type { CueStoreState, ReadItem } from '../types';
+import type {
+  ComicEditionRecord,
+  CueStoreState,
+  ReadItem,
+  ReadProgress,
+} from '../types';
+import {
+  findKnownComicEditionByIsbn,
+  getCuratedComicEditionRecords,
+  getKnownComicEditionSpec,
+  normalizeComicEditionId,
+} from './editions';
 
 export function normalizeImportTitle(raw: string): string {
   return raw
@@ -28,11 +39,16 @@ export function canonicalImportReadKey(rawTitle: string): string {
 
   const colonIdx = s.indexOf(':');
   if (colonIdx > 4) {
-    const afterColon = s.slice(colonIdx + 1);
-    const volSuffix = afterColon.match(
-      /\b(?:vol(?:ume)?\.?\s*\d+|book\s+(?:\d+|one|two|three|four|five)|#\d+)\b/i
+    const editionSuffixMatch = s.match(
+      /:\s*(?:dc\s+compact(?:\s+comics)?(?:\s+edition)?|compact\s+(?:comics|edition)|omnibus|compendium|complete\s+collection|epic\s+collection|deluxe(?:\s+edition)?|absolute(?:\s+edition)?|collector'?s?\s+edition|trade\s+paperback|tpb|tp|hardcover|hc|paperback|box\s+set|a\s+novel|a\s+memoir|graphic\s+novel|vol(?:ume)?\.?\s*\d+|book\s+(?:\d+|one|two|three|four|five)|#\d+).*$/i
     );
-    s = volSuffix ? `${s.slice(0, colonIdx)} ${volSuffix[0]}` : s.slice(0, colonIdx);
+    if (editionSuffixMatch && editionSuffixMatch.index !== undefined) {
+      const before = s.slice(0, editionSuffixMatch.index);
+      const volKeep = editionSuffixMatch[0].match(
+        /\b(?:vol(?:ume)?\.?\s*\d+|book\s+(?:\d+|one|two|three|four|five)|#\d+)\b/i
+      );
+      s = volKeep ? `${before} ${volKeep[0]}` : before;
+    }
   }
 
   return s
@@ -189,7 +205,26 @@ export function findMatchingMovieId(
   return undefined;
 }
 
-/** Finds an existing ReadItem ID in state using ISBN, MAL/AniList/OL ID, canonical title, or comic series rules. */
+/** Extracts all known clean ISBNs associated with a ReadItem (item.isbn, id, saved editions, curated specs). */
+export function collectReadItemIsbns(r: ReadItem): string[] {
+  const out = new Set<string>();
+  const add = (raw?: string) => {
+    if (!raw) return;
+    const c = extractCleanIsbn(raw);
+    if (c) out.add(c);
+  };
+  add(r.isbn);
+  const idIsbn = r.id.match(/(97[89]\d{10}|\d{9}[0-9Xx])/)?.[1];
+  add(idIsbn);
+  for (const ed of r.editions || []) add(ed.isbn);
+  if (r.format === 'comic') {
+    const spec = getKnownComicEditionSpec(r.title);
+    for (const ed of spec?.editions || []) add(ed.isbn);
+  }
+  return Array.from(out);
+}
+
+/** Finds an existing ReadItem ID in state using ISBN, edition ISBN, MAL/AniList/OL ID, canonical title, or comic series rules. */
 export function findMatchingReadId(
   state: CueStoreState,
   query: {
@@ -207,38 +242,52 @@ export function findMatchingReadId(
   if (query.id && state.readItems[query.id]) return query.id;
 
   const qIsbn = query.isbn ? extractCleanIsbn(query.isbn) : '';
+  const knownIsbnMatch = qIsbn ? findKnownComicEditionByIsbn(qIsbn) : undefined;
   const qNorm = normalizeImportTitle(query.title);
   const qCanon = canonicalImportReadKey(query.title);
   const qBaseKey = query.format === 'comic' ? canonicalComicSeriesBaseKey(query.title) : '';
   const candEdition = query.format === 'comic' ? inferComicEditionFromTitle(query.title) : undefined;
   const candVol = query.format === 'comic' ? extractExplicitComicVolNumber(query.title) : undefined;
 
+  let unbookmarkedIsbnMatch: string | undefined;
   let canonMatchId: string | undefined;
   let comicBaseMatchId: string | undefined;
 
   for (const id of state.readOrder) {
     const r = state.readItems[id];
     if (!r) continue;
+    const isBookmarked = Boolean(state.readProgress[id]?.bookmarked);
     if (query.malId && r.malId === query.malId) return id;
     if (query.anilistId && r.anilistId === query.anilistId) return id;
     if (query.openLibraryKey && r.openLibraryKey === query.openLibraryKey) return id;
 
     if (qIsbn) {
-      const rIsbn = r.isbn ? extractCleanIsbn(r.isbn) : '';
-      const idIsbn = extractCleanIsbn(id.match(/(97[89]\d{10}|\d{9}[0-9Xx])/)?.[1] || '');
-      if (rIsbn === qIsbn || idIsbn === qIsbn) return id;
+      const rIsbns = collectReadItemIsbns(r);
+      const directMatch = rIsbns.includes(qIsbn);
+      const specKeyMatch = Boolean(
+        knownIsbnMatch &&
+          r.format === 'comic' &&
+          canonicalImportReadKey(r.title).replace(/\s+/g, ' ') ===
+            canonicalImportReadKey(knownIsbnMatch.canonicalKey).replace(/\s+/g, ' ')
+      );
+      if (directMatch || specKeyMatch) {
+        if (isBookmarked) return id;
+        if (!unbookmarkedIsbnMatch) unbookmarkedIsbnMatch = id;
+      }
     }
 
     const rNorm = normalizeImportTitle(r.title);
     const sameFormatOrNovel = !query.format || r.format === query.format;
     if (qNorm && rNorm === qNorm && sameFormatOrNovel) {
-      return id;
+      if (isBookmarked) return id;
+      if (!canonMatchId) canonMatchId = id;
     }
     if (qNorm && rNorm === qNorm && !canonMatchId) {
       canonMatchId = id;
     }
-    if (!canonMatchId && qCanon && canonicalImportReadKey(r.title) === qCanon && sameFormatOrNovel) {
-      canonMatchId = id;
+    if (qCanon && canonicalImportReadKey(r.title) === qCanon && sameFormatOrNovel) {
+      if (isBookmarked && !canonMatchId) canonMatchId = id;
+      else if (!canonMatchId) canonMatchId = id;
     }
 
     if (!comicBaseMatchId && query.format === 'comic' && r.format === 'comic' && qBaseKey) {
@@ -260,7 +309,7 @@ export function findMatchingReadId(
     }
   }
 
-  return canonMatchId || comicBaseMatchId;
+  return unbookmarkedIsbnMatch || canonMatchId || comicBaseMatchId;
 }
 
 /** Finds an existing GameItem ID in state using canonical external IDs first, then normalized title. */
@@ -358,4 +407,115 @@ export function findMatchingLibraryIdForLiveResult(
   if (item.kind === 'movie') return state.movieProgress[id] ? id : undefined;
   if (item.kind === 'read') return state.readProgress[id]?.bookmarked ? id : undefined;
   return state.gameProgress[id]?.bookmarked ? id : undefined;
+}
+
+export interface ComicIsbnEditionMatch {
+  existingId: string;
+  existingItem: ReadItem;
+  existingProgress?: ReadProgress;
+  matchedEdition: ComicEditionRecord;
+  alreadyOnEdition: boolean;
+}
+
+/** Checks whether a scanned/searched comic ISBN matches an existing comic (or one of its editions) in the user's library. */
+export function findComicEditionMatchForIsbn(
+  state: CueStoreState,
+  item: LiveSearchResult
+): ComicIsbnEditionMatch | null {
+  const qIsbn = extractCleanIsbn(item.isbn || '');
+  if (!qIsbn || item.kind !== 'read' || item.mediaType !== 'comic') return null;
+
+  const existingId = findMatchingReadId(state, {
+    id: item.id,
+    isbn: qIsbn,
+    format: 'comic',
+    comicKind: item.comicKind,
+    title: item.title,
+    year: item.year,
+  });
+  if (!existingId) return null;
+
+  const existingItem = state.readItems[existingId];
+  const existingProgress = state.readProgress[existingId];
+  if (!existingItem || !existingProgress?.bookmarked) return null;
+
+  const curatedList = getCuratedComicEditionRecords(existingItem);
+  const knownMatch = findKnownComicEditionByIsbn(qIsbn);
+  const inferredFormat = inferComicEditionFromTitle(item.title) || 'tpb';
+
+  const matchedFromCatalog = curatedList.find(
+    (e) => e.isbn && extractCleanIsbn(e.isbn) === qIsbn
+  );
+  const matchedEdition: ComicEditionRecord =
+    matchedFromCatalog ||
+    knownMatch?.edition || {
+      id: `isbn-${qIsbn}`,
+      format: inferredFormat,
+      category: inferredFormat === 'omnibus' ? 'hardcover' : inferredFormat,
+      title: item.title,
+      shortLabel:
+        inferredFormat === 'compact'
+          ? 'DC Compact TPB'
+          : inferredFormat === 'omnibus'
+            ? 'Omnibus'
+            : inferredFormat === 'hardcover'
+              ? 'Hardcover'
+              : 'Standard TPB',
+      subtitle: item.subtitle || item.overview.slice(0, 90),
+      issueCount: Math.max(1, item.totalUnits || existingItem.totalUnits),
+      coverUrl: item.posterUrl || undefined,
+      year: item.year,
+      publisher: item.comicPublisher,
+      isbn: qIsbn,
+      source: 'openlibrary',
+    };
+
+  const activeEdition =
+    curatedList.find((e) => e.id === existingProgress.editionId) ||
+    curatedList.find(
+      (e) => e.category === normalizeComicEditionId(existingProgress.edition)
+    );
+
+  const alreadyOnEdition = Boolean(
+    existingId === item.id ||
+      existingProgress.editionId === matchedEdition.id ||
+      (activeEdition?.isbn && extractCleanIsbn(activeEdition.isbn) === qIsbn) ||
+      (existingItem.isbn && extractCleanIsbn(existingItem.isbn) === qIsbn)
+  );
+
+  return {
+    existingId,
+    existingItem,
+    existingProgress,
+    matchedEdition,
+    alreadyOnEdition,
+  };
+}
+
+/** Finds another bookmarked comic in the library representing the same edition/series as `readId`. */
+export function findDuplicateComicMatch(
+  state: CueStoreState,
+  readId: string
+): { duplicateId: string; duplicateItem: ReadItem } | null {
+  const current = state.readItems[readId];
+  if (!current || current.format !== 'comic') return null;
+
+  const curIsbns = new Set(collectReadItemIsbns(current));
+  const curCanon = canonicalImportReadKey(current.title);
+
+  for (const otherId of state.readOrder) {
+    if (otherId === readId) continue;
+    const other = state.readItems[otherId];
+    if (!other || other.format !== 'comic') continue;
+    if (!state.readProgress[otherId]?.bookmarked) continue;
+
+    const otherIsbns = collectReadItemIsbns(other);
+    if (otherIsbns.some((isbn) => curIsbns.has(isbn))) {
+      return { duplicateId: otherId, duplicateItem: other };
+    }
+    if (curCanon && canonicalImportReadKey(other.title) === curCanon) {
+      return { duplicateId: otherId, duplicateItem: other };
+    }
+  }
+  return null;
 }

@@ -1924,44 +1924,106 @@ export async function fetchComicSeriesIssuesPayload(
   return { totalIssues, issues };
 }
 
-/** Parses "Collects X #1-25, Y (2014) #1-8, ..." or "COLLECTING: ..." blurbs from book descriptions. */
-export function parseCollectsClauses(overview?: string): Array<{
+function cleanWikiCollectMarkup(raw: string): string {
+  return raw
+    .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, ' ')
+    .replace(/<ref[^/]*\/>/gi, ' ')
+    .replace(/\[\[[^|\]]+\|([^\]]+)\]\]/g, '$1')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/\{\{(?:nbsp|ndash|mdash)\}\}/gi, '-')
+    .replace(/\{\{[^}]*\}\}/g, ' ')
+    .replace(/'''?/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&ndash;|&mdash;/gi, '-')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+/** Parses "Collects X #1-25, Y (2014) #1-8, ..." or bullet/comma lists when allowBare is true. */
+export function parseCollectsClauses(
+  overview?: string,
+  allowBare = false
+): Array<{
   seriesQuery: string;
   targetYear?: number;
+  targetVol?: number;
   nums: number[];
 }> {
   if (!overview) return [];
-  const collectMatch = overview.match(/collect(?:s|ing)?\s*:?\s+((?:[^.\n]|\.(?=\d))+)/i);
-  if (!collectMatch?.[1]) return [];
-  const clause = collectMatch[1]
-    .replace(/\band\s+material\s+from\b/gi, ', ')
-    .replace(/\bplus\b/gi, ', ')
-    .replace(/;\s*/g, ', ')
-    .replace(/\s+and\s+(?=[A-Z])/g, ', ');
+  const cleanedInput = cleanWikiCollectMarkup(overview);
+  const collectMatch = cleanedInput.match(
+    /collect(?:s|ing)?\s*:?\s+((?:[^.\n]|\.(?=\d))+)/i
+  );
+  let clause = collectMatch?.[1] || '';
+  if (!clause && allowBare) {
+    clause = cleanedInput;
+  }
+  if (!clause) return [];
 
-  const out: Array<{ seriesQuery: string; targetYear?: number; nums: number[] }> = [];
+  clause = clause
+    .replace(/^\s*collect(?:s|ing)?\s*:?\s+/i, '')
+    .replace(/\r?\n\s*\*+\s*/g, ', ')
+    .replace(/\r?\n+/g, ', ')
+    .replace(/\band\s+material\s+from\b/gi, ', ')
+    .replace(/(\d)\s+(?:&|and|plus)\s+(?=[A-Z])/g, '$1, ')
+    .replace(/;\s*/g, ', ');
+
+  const out: Array<{
+    seriesQuery: string;
+    targetYear?: number;
+    targetVol?: number;
+    nums: number[];
+  }> = [];
   let lastSeriesQuery = '';
   let lastYear: number | undefined;
+  let lastVol: number | undefined;
 
   for (const partRaw of clause.split(',')) {
-    const part = partRaw.trim();
+    const part = partRaw
+      .replace(/^\*+\s*/, '')
+      .replace(/\.$/, '')
+      .trim();
     if (!part) continue;
     const m = part.match(
-      /^(?:([A-Za-z0-9:'’&?!.\-\s]+?)\s*(?:\((\d{4})\))?\s+)?#?(\d+(?:\.\d+)?)(?:\s*[-–—to]+\s*#?(\d+(?:\.\d+)?))?$/i
+      /^(?:(.+?)\s+)?#?(\d+(?:\.\d+)?)(?:\s*[-–—to]+\s*#?(\d+(?:\.\d+)?))?$/i
     );
     if (!m) continue;
-    const rawSeries = (m[1] || '').replace(/[?:]+$/, '').trim();
+
+    let rawSeries = (m[1] || '').trim();
+    let targetVol: number | undefined;
+    let targetYear: number | undefined;
+
+    if (rawSeries) {
+      const volM = rawSeries.match(/\(\s*(?:vol\.?|volume)\s*(\d+)\s*\)/i) ||
+        rawSeries.match(/\b(?:vol\.?|volume)\s*(\d+)\b/i);
+      if (volM) {
+        targetVol = Number(volM[1]);
+        rawSeries = rawSeries.replace(volM[0], ' ');
+      }
+      const yearM = rawSeries.match(/\(\s*(19\d{2}|20\d{2})\s*\)/);
+      if (yearM) {
+        targetYear = Number(yearM[1]);
+        rawSeries = rawSeries.replace(yearM[0], ' ');
+      }
+      rawSeries = rawSeries.replace(/\([^)]*\)/g, ' ').replace(/[?:]+$/, '').replace(/\s+/g, ' ').trim();
+    }
+
     const seriesQuery = rawSeries.length >= 2 ? rawSeries : lastSeriesQuery;
     if (!seriesQuery) continue;
-    const targetYear = m[2] ? Number(m[2]) : rawSeries ? undefined : lastYear;
+    if (!rawSeries) {
+      targetYear = lastYear;
+      targetVol = lastVol;
+    }
     lastSeriesQuery = seriesQuery;
     lastYear = targetYear;
+    lastVol = targetVol;
 
-    const startRaw = Number(m[3]);
-    const endRaw = m[4] ? Number(m[4]) : startRaw;
+    const startRaw = Number(m[2]);
+    const endRaw = m[3] ? Number(m[3]) : startRaw;
     if (!Number.isFinite(startRaw) || !Number.isFinite(endRaw)) continue;
     if (!Number.isInteger(startRaw) || startRaw === endRaw) {
-      out.push({ seriesQuery, targetYear, nums: [startRaw] });
+      out.push({ seriesQuery, targetYear, targetVol, nums: [startRaw] });
       continue;
     }
     const start = Math.round(startRaw);
@@ -1969,9 +2031,82 @@ export function parseCollectsClauses(overview?: string): Array<{
     if (end < start || end - start > 100) continue;
     const nums: number[] = [];
     for (let n = start; n <= end; n += 1) nums.push(n);
-    out.push({ seriesQuery, targetYear, nums });
+    out.push({ seriesQuery, targetYear, targetVol, nums });
   }
   return out;
+}
+
+/** Searches Wikipedia reprint/collection wikitables by ISBN and extracts the collected issue list. */
+async function fetchWikipediaIsbnCollects(cleanIsbn: string): Promise<
+  Array<{
+    seriesQuery: string;
+    targetYear?: number;
+    targetVol?: number;
+    nums: number[];
+  }>
+> {
+  if (!/^97[89]\d{10}$/.test(cleanIsbn)) return [];
+  const h1 = `${cleanIsbn.slice(0, 3)}-${cleanIsbn.slice(3)}`;
+  const h2 = `${cleanIsbn.slice(0, 3)}-${cleanIsbn[3]}-${cleanIsbn.slice(4, 9)}-${cleanIsbn.slice(9, 12)}-${cleanIsbn[12]}`;
+  const srQuery = `"${cleanIsbn}" OR "${h1}" OR "${h2}"`;
+
+  try {
+    const searchRes = await upstreamFetch(
+      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+        srQuery
+      )}&srlimit=4&format=json`,
+      5000
+    );
+    if (!searchRes.ok) return [];
+    const searchJson = (await searchRes.json()) as {
+      query?: { search?: Array<{ title?: string }> };
+    };
+    const titles = (searchJson.query?.search || [])
+      .map((s) => s.title || '')
+      .filter(Boolean)
+      .slice(0, 3);
+    if (titles.length === 0) return [];
+
+    const pagesRes = await upstreamFetch(
+      `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(
+        titles.join('|')
+      )}&prop=revisions&rvprop=content&redirects=1&format=json`,
+      5500
+    );
+    if (!pagesRes.ok) return [];
+    const pagesJson = (await pagesRes.json()) as {
+      query?: { pages?: Record<string, MediaWikiQueryPage> };
+    };
+
+    for (const page of Object.values(pagesJson.query?.pages || {})) {
+      const wt = page.revisions?.[0]?.['*'] || '';
+      if (!wt) continue;
+      const rows = wt.split(/\r?\n\|-/);
+      for (const row of rows) {
+        const rowDigits = row.replace(/[^0-9]/g, '');
+        if (!rowDigits.includes(cleanIsbn)) continue;
+
+        const cells = row
+          .split(/\r?\n\s*\||\|\|/)
+          .map((c) => cleanWikiCollectMarkup(c))
+          .filter(Boolean);
+
+        // Prefer cells that explicitly contain issue tokens like "#1" or "1–6"
+        const rankedCells = cells
+          .filter((c) => !c.replace(/[^0-9]/g, '').includes(cleanIsbn))
+          .filter((c) => /#\d/.test(c) || /\*\s*[^*\n]+?\s+\d+\s*[-–—]\s*\d+/.test(c))
+          .sort((a, b) => b.length - a.length);
+
+        for (const cell of rankedCells) {
+          const parsed = parseCollectsClauses(cell, true);
+          if (parsed.length > 0) return parsed;
+        }
+      }
+    }
+  } catch {
+    return [];
+  }
+  return [];
 }
 
 const COLLECTION_TITLE_STOP_WORDS = new Set([
@@ -2030,6 +2165,7 @@ export async function fetchComicCollectionIssuesPayload(params: {
   title: string;
   isbn?: string;
   overview?: string;
+  collects?: string;
   publisher?: string;
   wikiHint?: ComicWikiSlug;
   pageTitleHint?: string;
@@ -2043,8 +2179,8 @@ export async function fetchComicCollectionIssuesPayload(params: {
   year?: number;
   issues: Record<number, ComicSeriesIssueItem>;
 }> {
-  const { title, isbn, overview, publisher, wikiHint, pageTitleHint, limit = 100 } = params;
-  const wikiOrder = inferWikiOrder(`${title} ${publisher || ''} ${overview || ''}`, wikiHint);
+  const { title, isbn, overview, collects, publisher, wikiHint, pageTitleHint, limit = 100 } = params;
+  const wikiOrder = inferWikiOrder(`${title} ${publisher || ''} ${overview || ''} ${collects || ''}`, wikiHint);
 
   const cleanIsbn = isbn ? isbn.replace(/[^0-9Xx]/g, '').toUpperCase() : '';
   const hyphenIsbn13 =
@@ -2061,7 +2197,16 @@ export async function fetchComicCollectionIssuesPayload(params: {
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Strategy A: Find collected edition page on Fandom wikis
+  // Strategy A: Find collected edition page on Fandom wikis (skip when user supplies explicit collects manifest)
+  const explicitClauses = collects ? parseCollectsClauses(collects, true) : [];
+  let fandomFallback: {
+    wiki: ComicWikiSlug;
+    page: MediaWikiQueryPage;
+    wt: string;
+    issues: string[];
+  } | null = null;
+
+  if (explicitClauses.length === 0) {
   for (const wiki of wikiOrder) {
     try {
       const searchQueries: string[] = [];
@@ -2158,6 +2303,7 @@ export async function fetchComicCollectionIssuesPayload(params: {
           let bestWt = '';
           let bestIssues: string[] = [];
           let bestScore = -1;
+          let bestHasIsbn = false;
 
           for (const p of validPages) {
             const wt = getRevisionText(p);
@@ -2227,6 +2373,7 @@ export async function fetchComicCollectionIssuesPayload(params: {
               Math.min(5, issueList.length / 20);
             if (score > bestScore) {
               bestScore = score;
+              bestHasIsbn = hasExactIsbn || hasLooseIsbn;
               bestPage = p;
               bestWt = wt;
               bestIssues = issueList;
@@ -2234,26 +2381,31 @@ export async function fetchComicCollectionIssuesPayload(params: {
           }
 
           if (bestPage && bestIssues.length > 0) {
-            const specs: WikiIssueSpec[] = bestIssues.map((ip) => ({
-              pageTitle: ip,
-              rawNum: deriveRawIssueNumFromPageTitle(ip),
-              seriesTitle: deriveSeriesTitleFromPageTitle(ip),
-            }));
-            const issues = await hydrateWikiIssuePages(wiki, specs, limit);
-            const yearMatch = bestWt.match(/\|\s*Year\s*=\s*(\d{4})\b/i);
-            const resolvedYear = yearMatch ? Number(yearMatch[1]) : undefined;
-            const coverUrl = bestPage.thumbnail?.source
-              ? upscaleFandomThumb(bestPage.thumbnail.source)
-              : undefined;
-            return {
-              totalIssues: specs.length,
-              wiki,
-              collectionPageTitle: bestPage.title,
-              coverUrl,
-              publisher: WIKI_PUBLISHER[wiki],
-              year: resolvedYear,
-              issues,
-            };
+            if (!cleanIsbn || bestHasIsbn) {
+              const specs: WikiIssueSpec[] = bestIssues.map((ip) => ({
+                pageTitle: ip,
+                rawNum: deriveRawIssueNumFromPageTitle(ip),
+                seriesTitle: deriveSeriesTitleFromPageTitle(ip),
+              }));
+              const issues = await hydrateWikiIssuePages(wiki, specs, limit);
+              const yearMatch = bestWt.match(/\|\s*Year\s*=\s*(\d{4})\b/i);
+              const resolvedYear = yearMatch ? Number(yearMatch[1]) : undefined;
+              const coverUrl = bestPage.thumbnail?.source
+                ? upscaleFandomThumb(bestPage.thumbnail.source)
+                : undefined;
+              return {
+                totalIssues: specs.length,
+                wiki,
+                collectionPageTitle: bestPage.title,
+                coverUrl,
+                publisher: WIKI_PUBLISHER[wiki],
+                year: resolvedYear,
+                issues,
+              };
+            }
+            if (!fandomFallback) {
+              fandomFallback = { wiki, page: bestPage, wt: bestWt, issues: bestIssues };
+            }
           }
         }
       }
@@ -2261,9 +2413,18 @@ export async function fetchComicCollectionIssuesPayload(params: {
       // try next wiki or fallback to Strategy B
     }
   }
+  }
 
-  // Strategy B: Fallback to "Collects ..." blurb resolution across component series
-  const clauses = parseCollectsClauses(overview);
+  // Strategy B: Explicit collects manifest -> Wikipedia ISBN wikitable (for unverified Fandom ISBNs) -> overview "Collects ..."
+  const wikiIsbnClauses =
+    explicitClauses.length === 0 && cleanIsbn ? await fetchWikipediaIsbnCollects(cleanIsbn) : [];
+  const overviewClauses = explicitClauses.length > 0 ? explicitClauses : parseCollectsClauses(overview);
+  const clauses =
+    explicitClauses.length > 0
+      ? explicitClauses
+      : wikiIsbnClauses.length > 0
+        ? wikiIsbnClauses
+        : overviewClauses;
   if (clauses.length > 0) {
     const primaryWiki = wikiOrder[0];
     const resolvedVolCache = new Map<string, { wiki: ComicWikiSlug; volTitle: string } | null>();
@@ -2271,12 +2432,20 @@ export async function fetchComicCollectionIssuesPayload(params: {
     let resolvedWiki: ComicWikiSlug = primaryWiki;
 
     for (const c of clauses) {
-      const cacheKey = `${c.seriesQuery.toLowerCase()}::${c.targetYear || ''}`;
+      const cacheKey = `${c.seriesQuery.toLowerCase()}::${c.targetVol || ''}::${c.targetYear || ''}`;
       if (!resolvedVolCache.has(cacheKey)) {
         let matched: { wiki: ComicWikiSlug; volTitle: string } | null = null;
         for (const w of wikiOrder) {
           const hits = await queryWikiComicVolumes(w, c.seriesQuery);
           if (hits.length === 0) continue;
+          const exactVol = c.targetVol
+            ? hits.find(
+                (h) =>
+                  h.volNumber === c.targetVol &&
+                  normTitle(deriveSeriesTitleFromPageTitle(h.volTitle) || '') ===
+                    normTitle(c.seriesQuery)
+              ) || hits.find((h) => h.volNumber === c.targetVol)
+            : undefined;
           const exactYear = c.targetYear
             ? hits.find(
                 (h) =>
@@ -2284,7 +2453,7 @@ export async function fetchComicCollectionIssuesPayload(params: {
                   (h.startYear <= c.targetYear! && (h.endYear || 9999) >= c.targetYear!)
               )
             : undefined;
-          const pick = exactYear || hits[0];
+          const pick = exactVol || exactYear || hits[0];
           matched = { wiki: w, volTitle: pick.volTitle };
           break;
         }
@@ -2308,9 +2477,33 @@ export async function fetchComicCollectionIssuesPayload(params: {
       return {
         totalIssues: specs.length,
         wiki: resolvedWiki,
+        publisher: WIKI_PUBLISHER[resolvedWiki],
         issues,
       };
     }
+  }
+
+  if (fandomFallback) {
+    const specs: WikiIssueSpec[] = fandomFallback.issues.map((ip) => ({
+      pageTitle: ip,
+      rawNum: deriveRawIssueNumFromPageTitle(ip),
+      seriesTitle: deriveSeriesTitleFromPageTitle(ip),
+    }));
+    const issues = await hydrateWikiIssuePages(fandomFallback.wiki, specs, limit);
+    const yearMatch = fandomFallback.wt.match(/\|\s*Year\s*=\s*(\d{4})\b/i);
+    const resolvedYear = yearMatch ? Number(yearMatch[1]) : undefined;
+    const coverUrl = fandomFallback.page.thumbnail?.source
+      ? upscaleFandomThumb(fandomFallback.page.thumbnail.source)
+      : undefined;
+    return {
+      totalIssues: specs.length,
+      wiki: fandomFallback.wiki,
+      collectionPageTitle: fandomFallback.page.title,
+      coverUrl,
+      publisher: WIKI_PUBLISHER[fandomFallback.wiki],
+      year: resolvedYear,
+      issues,
+    };
   }
 
   return { totalIssues: 0, issues: {} };
@@ -2344,6 +2537,7 @@ export async function GET(request: Request): Promise<Response> {
         title: url.searchParams.get('title') || '',
         isbn: url.searchParams.get('isbn') || undefined,
         overview: url.searchParams.get('overview') || undefined,
+        collects: url.searchParams.get('collects') || undefined,
         publisher: url.searchParams.get('publisher') || undefined,
         wikiHint,
         pageTitleHint: url.searchParams.get('pageTitle') || undefined,

@@ -67,11 +67,14 @@ import {
   type SmartComicContainerEntry,
 } from '../utils/containers';
 import {
+  findKnownComicEditionByIsbn,
   getComicEditionLabel,
   getCuratedComicEditionRecords,
   getKnownComicEditionCovers,
+  normalizeComicPublisherFromIsbn,
   resolveComicEditionCover,
 } from '../utils/editions';
+import { findDuplicateComicMatch } from '../utils/libraryIdentity';
 import { formatRating, getReadUnitsAverage } from '../utils/ratings';
 import {
   cleanDisplayGenres,
@@ -118,6 +121,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
     updateReadMetadata,
     upgradeReadWithHydratedData,
     updateReadFormat,
+    mergeDuplicateReadItem,
     updateSettings,
     resetReadProgress,
     addLiveReadToStore,
@@ -289,11 +293,36 @@ export function ReadDetailView({ readId }: { readId: string }) {
         }
 
         if (isCollectedComicItem(item) && (!progress?.edition || progress.edition === 'digital') && !progress?.editionId) {
+          const itemIsbn = extractReadItemIsbn(item);
+          const knownIsbnMatch = findKnownComicEditionByIsbn(itemIsbn);
+          const cleanPub = normalizeComicPublisherFromIsbn(item.comicPublisher, itemIsbn);
+
+          if (knownIsbnMatch) {
+            const specCount = Math.max(1, knownIsbnMatch.edition.issueCount);
+            const details = await fetchComicIssueDetails(
+              knownIsbnMatch.edition.title,
+              specCount,
+              item.creator,
+              knownIsbnMatch.edition.id,
+              cleanPub || knownIsbnMatch.edition.publisher
+            );
+            if (cancelled) return;
+            fetchedIssueKeyRef.current.add(cacheKey);
+            const nextKey = `${progress?.editionId || progress?.edition || 'default'}::${specCount}::${COMIC_ISSUE_CACHE_VERSION}`;
+            updateReadIssueDetails(item.id, details, nextKey, specCount, {
+              coverUrl: knownIsbnMatch.edition.coverUrl || undefined,
+              publisher: cleanPub || knownIsbnMatch.edition.publisher,
+              year: knownIsbnMatch.edition.year,
+              forceTotalUnits: true,
+            });
+            return;
+          }
+
           const col = await fetchComicCollectionIssues({
             title: item.title,
-            isbn: extractReadItemIsbn(item),
+            isbn: itemIsbn,
             overview: item.overview,
-            publisher: item.comicPublisher,
+            publisher: cleanPub || item.comicPublisher,
             wiki: item.comicSeriesWiki,
             pageTitle: item.comicSeriesVolTitle,
             limit: Math.max(100, total),
@@ -309,7 +338,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
               col.totalIssues > 0 ? col.totalIssues : undefined,
               {
                 coverUrl: col.coverUrl,
-                publisher: col.publisher,
+                publisher: col.publisher || cleanPub || undefined,
                 year: col.year,
                 wiki: col.wiki,
                 collectionPageTitle: col.collectionPageTitle,
@@ -490,6 +519,33 @@ export function ReadDetailView({ readId }: { readId: string }) {
     };
   }, [item, state.settings.tmdbApiKey, upgradeReadWithHydratedData]);
 
+  const overlappingContainers =
+    item?.format === 'comic' ? evaluateOverlappingComicContainers(item, state) : [];
+  const includedSeriesContainers = useMemo(
+    () =>
+      item?.format === 'comic'
+        ? evaluateIncludedComicSeries(item, state, overlappingContainers)
+        : [],
+    [item, state, overlappingContainers]
+  );
+  const allSmartContainerEntries: SmartComicContainerEntry[] = useMemo(
+    () =>
+      item?.format === 'comic'
+        ? rankSmartComicContainers(
+            item,
+            state,
+            overlappingContainers,
+            includedSeriesContainers
+          )
+        : [],
+    [item, state, overlappingContainers, includedSeriesContainers]
+  );
+  const isManga = item?.format === 'manga';
+  const officialVolumes = useMemo(
+    () => (isManga && Array.isArray(item?.mangaVolumes) ? item.mangaVolumes : []),
+    [isManga, item?.mangaVolumes]
+  );
+
   if (!item) {
     return (
       <div className="min-h-dvh flex flex-col items-center justify-center p-6 text-center">
@@ -513,28 +569,6 @@ export function ReadDetailView({ readId }: { readId: string }) {
     item.format === 'comic' ? getCuratedComicEditionRecords(item) : [];
   const bookSeries = item.format === 'novel' ? findBookSeries(item.title) : null;
   const evalBookSeries = bookSeries ? evaluateBookSeriesProgress(bookSeries, state) : null;
-  const overlappingContainers =
-    item.format === 'comic' ? evaluateOverlappingComicContainers(item, state) : [];
-  const includedSeriesContainers = useMemo(
-    () =>
-      item.format === 'comic'
-        ? evaluateIncludedComicSeries(item, state, overlappingContainers)
-        : [],
-    [item, state, overlappingContainers]
-  );
-
-  const allSmartContainerEntries: SmartComicContainerEntry[] = useMemo(
-    () =>
-      item.format === 'comic'
-        ? rankSmartComicContainers(
-            item,
-            state,
-            overlappingContainers,
-            includedSeriesContainers
-          )
-        : [],
-    [item, state, overlappingContainers, includedSeriesContainers]
-  );
   const PRIMARY_CONTAINER_LIMIT = 3;
   const primaryContainerEntries = allSmartContainerEntries.slice(0, PRIMARY_CONTAINER_LIMIT);
   const overflowContainerEntries = allSmartContainerEntries.slice(PRIMARY_CONTAINER_LIMIT);
@@ -656,11 +690,6 @@ export function ReadDetailView({ readId }: { readId: string }) {
     }
   }
 
-  const isManga = item.format === 'manga';
-  const officialVolumes = useMemo(
-    () => (isManga && Array.isArray(item.mangaVolumes) ? item.mangaVolumes : []),
-    [isManga, item.mangaVolumes]
-  );
   const viewMode: ChapterGroupMode = isManga
     ? state.settings.mangaChapterView ??
       (officialVolumes.length > 0 ? 'volumes' : 'grouped')
@@ -1052,6 +1081,42 @@ export function ReadDetailView({ readId }: { readId: string }) {
                   )}
                 </div>
               </section>
+
+              {(() => {
+                const dupMatch = item.format === 'comic' ? findDuplicateComicMatch(state, item.id) : null;
+                if (!dupMatch) return null;
+                const { duplicateId, duplicateItem } = dupMatch;
+                const keepCurrent =
+                  (!item.id.startsWith('isbn-') && duplicateId.startsWith('isbn-')) ||
+                  (item.totalUnits >= duplicateItem.totalUnits && !item.id.startsWith('isbn-'));
+                const primaryId = keepCurrent ? item.id : duplicateId;
+                const secondaryId = keepCurrent ? duplicateId : item.id;
+                return (
+                  <div className="py-2.5 border-y border-read/25 flex items-center justify-between gap-3 flex-wrap">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-ink">
+                        Duplicate copy in library · {duplicateItem.totalUnits} issues
+                      </p>
+                      <p className="text-[11px] text-ink-dim truncate">
+                        {duplicateItem.title}
+                        {duplicateItem.comicPublisher ? ` · ${duplicateItem.comicPublisher}` : ''}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (primaryId !== item.id) {
+                          pushRoute({ view: 'read-detail', readId: primaryId });
+                        }
+                        mergeDuplicateReadItem(primaryId, secondaryId);
+                      }}
+                      className="px-3 py-1.5 rounded-full bg-read/15 border border-read/40 text-xs font-semibold text-read hover:bg-read/25 transition-colors shrink-0"
+                    >
+                      Merge &amp; keep progress
+                    </button>
+                  </div>
+                );
+              })()}
 
               <section className="pt-4 pb-2">
                 <HeroRatingCard
@@ -2932,11 +2997,37 @@ export function ReadDetailView({ readId }: { readId: string }) {
                     }
                     return null;
                   }
+                  const itemIsbn = extractReadItemIsbn(item);
+                  const cleanPub = normalizeComicPublisherFromIsbn(item.comicPublisher, itemIsbn);
+                  const knownIsbnMatch = findKnownComicEditionByIsbn(itemIsbn);
+                  if (knownIsbnMatch) {
+                    const specCount = Math.max(1, knownIsbnMatch.edition.issueCount);
+                    const details = await fetchComicIssueDetails(
+                      knownIsbnMatch.edition.title,
+                      specCount,
+                      item.creator,
+                      knownIsbnMatch.edition.id,
+                      cleanPub || knownIsbnMatch.edition.publisher
+                    );
+                    const nextKey = `${progress?.editionId || progress?.edition || 'default'}::${specCount}::${COMIC_ISSUE_CACHE_VERSION}`;
+                    updateReadIssueDetails(item.id, details, nextKey, specCount, {
+                      coverUrl: knownIsbnMatch.edition.coverUrl || undefined,
+                      publisher: cleanPub || knownIsbnMatch.edition.publisher,
+                      year: knownIsbnMatch.edition.year,
+                      forceTotalUnits: true,
+                    });
+                    return {
+                      total: specCount,
+                      coverUrl: knownIsbnMatch.edition.coverUrl,
+                      creator: cleanPub || knownIsbnMatch.edition.publisher,
+                      sourceLabel: 'Edition Spec',
+                    };
+                  }
                   const col = await fetchComicCollectionIssues({
                     title: item.title,
-                    isbn: extractReadItemIsbn(item),
+                    isbn: itemIsbn,
                     overview: item.overview,
-                    publisher: item.comicPublisher,
+                    publisher: cleanPub || item.comicPublisher,
                     wiki: item.comicSeriesWiki,
                     pageTitle: item.comicSeriesVolTitle,
                     limit: Math.max(100, total),
@@ -2950,20 +3041,51 @@ export function ReadDetailView({ readId }: { readId: string }) {
                       col.totalIssues > 0 ? col.totalIssues : undefined,
                       {
                         coverUrl: col.coverUrl,
-                        publisher: col.publisher,
+                        publisher: col.publisher || cleanPub || undefined,
                         year: col.year,
                         wiki: col.wiki,
                         collectionPageTitle: col.collectionPageTitle,
+                        forceTotalUnits: true,
                       }
                     );
                     return {
                       total: col.totalIssues || Object.keys(col.issues).length,
+                      coverUrl: col.coverUrl,
+                      creator: col.publisher || cleanPub || undefined,
                       sourceLabel: 'Comic Sync',
                     };
                   }
                   return null;
                 }
               : undefined
+        }
+        onResolveCollectsManifest={
+          item.format === 'comic'
+            ? async (collectsText: string): Promise<FixMediaRefreshResult | null> => {
+                const col = await fetchComicCollectionIssues({
+                  title: item.title,
+                  collects: collectsText,
+                  publisher: item.comicPublisher,
+                  wiki: item.comicSeriesWiki,
+                  limit: 120,
+                });
+                const resolvedCount = col.totalIssues || Object.keys(col.issues).length;
+                if (resolvedCount > 0 && Object.keys(col.issues).length > 0) {
+                  const nextKey = `${progress?.editionId || progress?.edition || 'default'}::${resolvedCount}::${COMIC_ISSUE_CACHE_VERSION}`;
+                  updateReadIssueDetails(item.id, col.issues, nextKey, resolvedCount, {
+                    publisher: col.publisher,
+                    wiki: col.wiki,
+                    forceTotalUnits: true,
+                  });
+                  return {
+                    total: resolvedCount,
+                    creator: col.publisher,
+                    sourceLabel: 'Manifest Sync',
+                  };
+                }
+                return null;
+              }
+            : undefined
         }
         onSave={(patch) => {
           updateReadMetadata(item.id, patch);

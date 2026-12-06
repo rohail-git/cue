@@ -363,7 +363,7 @@ const SUPERMAN_BATMAN_SPEC: KnownComicEditionSpec = {
 
 const FLASH_REBIRTH_SPEC: KnownComicEditionSpec = {
   availableEditions: ['digital', 'tpb', 'compact', 'hardcover'],
-  counts: { digital: 6, tpb: 6, compact: 13, hardcover: 6 },
+  counts: { digital: 6, tpb: 6, compact: 14, hardcover: 6 },
   covers: {
     compact: 'https://images.penguinrandomhouse.com/cover/9781799507697',
     tpb: 'https://images.penguinrandomhouse.com/cover/9781401230012',
@@ -371,7 +371,7 @@ const FLASH_REBIRTH_SPEC: KnownComicEditionSpec = {
   },
   collapsedSummary: {
     tpb: '1st & 2nd Printing TPB',
-    compact: 'DC Compact Comics (13 issues)',
+    compact: 'DC Compact Comics (14 issues)',
     hardcover: 'Standard Hardcover (6 issues)',
   },
   editions: [
@@ -420,8 +420,8 @@ const FLASH_REBIRTH_SPEC: KnownComicEditionSpec = {
       category: 'compact',
       title: 'The Flash: Rebirth — DC Compact Comics Edition',
       shortLabel: 'DC Compact TPB',
-      subtitle: 'Collects Rebirth #1–6, The Flash #1–6 & Secret Files',
-      issueCount: 13,
+      subtitle: 'Collects Rebirth #1–6, The Flash #1–7 & Secret Files',
+      issueCount: 14,
       coverUrl: 'https://images.penguinrandomhouse.com/cover/9781799507697',
       year: 2026,
       publisher: 'DC Comics',
@@ -1273,6 +1273,60 @@ export function getKnownComicEditionSpec(title: string): KnownComicEditionSpec |
     (k) => norm === k || norm.startsWith(`${k} `)
   );
   return matchedKey ? KNOWN_COMIC_EDITIONS[matchedKey] : undefined;
+}
+
+export interface KnownComicEditionIsbnMatch {
+  canonicalKey: string;
+  spec: KnownComicEditionSpec;
+  edition: ComicEditionRecord;
+}
+
+/** Reverse-looks up any curated comic edition record by its ISBN-10/13. */
+export function findKnownComicEditionByIsbn(
+  rawIsbn?: string
+): KnownComicEditionIsbnMatch | undefined {
+  if (!rawIsbn) return undefined;
+  const clean = rawIsbn.replace(/[^0-9Xx]/g, '').toUpperCase();
+  if (clean.length !== 10 && clean.length !== 13) return undefined;
+  const seenSpecs = new Set<KnownComicEditionSpec>();
+  for (const [canonicalKey, spec] of Object.entries(KNOWN_COMIC_EDITIONS)) {
+    if (seenSpecs.has(spec)) continue;
+    seenSpecs.add(spec);
+    for (const edition of spec.editions || []) {
+      if (!edition.isbn) continue;
+      const edIsbn = edition.isbn.replace(/[^0-9Xx]/g, '').toUpperCase();
+      if (edIsbn === clean) {
+        return { canonicalKey, spec, edition };
+      }
+    }
+  }
+  return undefined;
+}
+
+const DISTRIBUTOR_PUBLISHER_RE =
+  /\b(?:penguin\s+random\s+house|random\s+house|diamond\s+book|hachette|simon\s*&\s*schuster|lunar\s+dist)\b/i;
+
+/** Replaces regional book distributors (e.g. Penguin Random House NZ) with the comic publisher via ISBN prefix. */
+export function normalizeComicPublisherFromIsbn(
+  rawPublisher?: string,
+  isbn13?: string
+): string {
+  const trimmed = (rawPublisher || '').trim();
+  const cleanIsbn = (isbn13 || '').replace(/[^0-9]/g, '');
+  if (!trimmed || DISTRIBUTOR_PUBLISHER_RE.test(trimmed)) {
+    if (
+      cleanIsbn.startsWith('97817795') ||
+      cleanIsbn.startsWith('97817995') ||
+      cleanIsbn.startsWith('97814012') ||
+      cleanIsbn.startsWith('97815638')
+    ) {
+      return 'DC Comics';
+    }
+    if (cleanIsbn.startsWith('97813029') || cleanIsbn.startsWith('97807851')) {
+      return 'Marvel Comics';
+    }
+  }
+  return trimmed;
 }
 
 export function getKnownComicEditionCounts(

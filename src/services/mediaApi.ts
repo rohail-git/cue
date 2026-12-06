@@ -19,11 +19,13 @@ import {
   classifyDetailedComicEdition,
   classifyRawComicEdition,
   doesEditionBelongToComicRun,
+  findKnownComicEditionByIsbn,
   getComicEditionFormatLabel,
   getKnownComicEditionSpec,
   isSingleComicIssueTitle,
   isSpecificComicCreator,
   mergeComicEditionCatalog,
+  normalizeComicPublisherFromIsbn,
 } from '../utils/editions';
 import {
   type ChapterSource,
@@ -2765,15 +2767,36 @@ interface OpenLibraryBookDataEntry {
   notes?: string | { value?: string };
 }
 
+interface OpenLibraryDirectIsbnEntry {
+  title?: string;
+  subtitle?: string;
+  publishers?: string[];
+  publish_date?: string;
+  number_of_pages?: number;
+  covers?: number[];
+  description?: string | { value?: string };
+}
+
+function fallbackEstimatedComicIssueCount(hay: string): number {
+  const lower = hay.toLowerCase();
+  if (/\b(?:dc\s+compact|compact\s+(?:comics|edition))\b/.test(lower)) return 10;
+  if (/\bcompendium\b/.test(lower)) return 40;
+  if (/\bomnibus\b/.test(lower)) return 36;
+  if (/\b(?:deluxe|absolute|library\s+edition)\b/.test(lower)) return 12;
+  return 6;
+}
+
 /** Looks up an exact book, manga volume, or collected comic edition by ISBN-10 or ISBN-13. */
 export async function searchByIsbn(rawIsbn: string): Promise<LiveSearchResult[]> {
   const isbn13 = extractIsbnFromInput(rawIsbn);
   if (!isbn13) return [];
 
+  const knownIsbnMatch = findKnownComicEditionByIsbn(isbn13);
+
   const fields =
     'key,title,subtitle,author_name,first_publish_year,cover_i,number_of_pages_median,subject,publisher,isbn';
 
-  const [gbRes, olDataRes, olSearchRes] = await Promise.allSettled([
+  const [gbRes, olDataRes, olSearchRes, olDirectRes] = await Promise.allSettled([
     fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn13}`, {
       signal: AbortSignal.timeout(7000),
     }),
@@ -2782,6 +2805,9 @@ export async function searchByIsbn(rawIsbn: string): Promise<LiveSearchResult[]>
       { signal: AbortSignal.timeout(7000) }
     ),
     fetch(`https://openlibrary.org/search.json?isbn=${isbn13}&limit=3&fields=${fields}`, {
+      signal: AbortSignal.timeout(7000),
+    }),
+    fetch(`https://openlibrary.org/isbn/${isbn13}.json`, {
       signal: AbortSignal.timeout(7000),
     }),
   ]);
@@ -2816,8 +2842,30 @@ export async function searchByIsbn(rawIsbn: string): Promise<LiveSearchResult[]>
     }
   }
 
-  const rawTitle = (olBook?.title || gbVol?.title || olDoc?.title || '').trim();
-  const rawSubtitle = (olBook?.subtitle || gbVol?.subtitle || olDoc?.subtitle || '').trim();
+  let olDirectBook: OpenLibraryDirectIsbnEntry | undefined;
+  if (olDirectRes.status === 'fulfilled' && olDirectRes.value.ok) {
+    try {
+      olDirectBook = (await olDirectRes.value.json()) as OpenLibraryDirectIsbnEntry;
+    } catch {
+      // ignore
+    }
+  }
+
+  const rawTitle = (
+    olBook?.title ||
+    olDirectBook?.title ||
+    gbVol?.title ||
+    olDoc?.title ||
+    knownIsbnMatch?.edition.title ||
+    ''
+  ).trim();
+  const rawSubtitle = (
+    olBook?.subtitle ||
+    olDirectBook?.subtitle ||
+    gbVol?.subtitle ||
+    olDoc?.subtitle ||
+    ''
+  ).trim();
   if (!rawTitle) return [];
 
   const title = formatDisplayTitle(
@@ -2825,20 +2873,34 @@ export async function searchByIsbn(rawIsbn: string): Promise<LiveSearchResult[]>
   );
   const author =
     olBook?.authors?.[0]?.name || gbVol?.authors?.[0] || olDoc?.author_name?.[0] || '';
+  const rawPublisher =
+    olBook?.publishers?.[0]?.name ||
+    olDirectBook?.publishers?.[0] ||
+    gbVol?.publisher ||
+    olDoc?.publisher?.[0] ||
+    '';
   const publisher =
-    olBook?.publishers?.[0]?.name || gbVol?.publisher || olDoc?.publisher?.[0] || '';
+    knownIsbnMatch?.edition.publisher ||
+    normalizeComicPublisherFromIsbn(rawPublisher, isbn13);
   const subjects = [
     ...(olBook?.subjects?.map((s) => s.name || '') || []),
     ...(gbVol?.categories || []),
     ...(olDoc?.subject || []),
   ].filter(Boolean);
 
-  const yearStr = `${olBook?.publish_date || ''} ${gbVol?.publishedDate || ''} ${olDoc?.first_publish_year || ''}`;
+  const yearStr = `${olBook?.publish_date || ''} ${olDirectBook?.publish_date || ''} ${gbVol?.publishedDate || ''} ${olDoc?.first_publish_year || ''}`;
   const yearMatch = yearStr.match(/\b(19\d{2}|20\d{2})\b/);
-  const year = yearMatch ? Number(yearMatch[1]) : new Date().getUTCFullYear();
+  const year =
+    yearMatch
+      ? Number(yearMatch[1])
+      : knownIsbnMatch?.edition.year || new Date().getUTCFullYear();
 
   const pageCount =
-    olBook?.number_of_pages || gbVol?.pageCount || olDoc?.number_of_pages_median || undefined;
+    olBook?.number_of_pages ||
+    olDirectBook?.number_of_pages ||
+    gbVol?.pageCount ||
+    olDoc?.number_of_pages_median ||
+    undefined;
 
   const isPrh = PRH_COMIC_ISBN_PREFIXES.some((p) => isbn13.startsWith(p));
   const gbThumbRaw =
@@ -2853,36 +2915,65 @@ export async function searchByIsbn(rawIsbn: string): Promise<LiveSearchResult[]>
         .replace(/^http:\/\//i, 'https://')
         .replace(/&edge=curl/gi, '')
     : '';
+  const directCoverId = olDirectBook?.covers?.find((id) => Number.isFinite(id) && id > 0);
   const olCover =
     olBook?.cover?.large ||
     olBook?.cover?.medium ||
+    (directCoverId ? `https://covers.openlibrary.org/b/id/${directCoverId}-L.jpg` : '') ||
     (olDoc?.cover_i ? `https://covers.openlibrary.org/b/id/${olDoc.cover_i}-L.jpg` : '');
 
   const posterUrl =
     (isPrh ? `https://images.penguinrandomhouse.com/cover/${isbn13}` : '') ||
+    knownIsbnMatch?.edition.coverUrl ||
     olCover ||
     gbCover ||
     `https://covers.openlibrary.org/b/isbn/${isbn13}-L.jpg?default=false`;
 
-  const mediaType = classifyIsbnMediaType(
-    `${title} ${rawSubtitle}`,
-    publisher,
-    subjects
-  );
-  const totalUnits =
-    mediaType === 'comic'
-      ? parseCollectedIssueCount(`${rawTitle} ${rawSubtitle}`, pageCount) ?? 6
-      : mediaType === 'manga'
-        ? Math.max(1, Math.round((pageCount || 190) / 18))
-        : Math.max(12, Math.min(80, Math.round((pageCount || 320) / 14)));
+  const mediaType = knownIsbnMatch
+    ? 'comic'
+    : classifyIsbnMediaType(`${title} ${rawSubtitle}`, publisher, subjects);
 
   const rawDesc =
     gbVol?.description ||
+    (typeof olDirectBook?.description === 'string'
+      ? olDirectBook.description
+      : olDirectBook?.description?.value) ||
     (typeof olBook?.notes === 'string' ? olBook.notes : olBook?.notes?.value) ||
     '';
-  const overview =
+
+  let totalUnits: number;
+  let totalUnitsEstimated = false;
+  if (mediaType === 'comic') {
+    if (knownIsbnMatch) {
+      totalUnits = knownIsbnMatch.edition.issueCount;
+    } else {
+      const parsedCount = parseCollectedIssueCount(
+        `${rawTitle} ${rawSubtitle} ${stripHtml(rawDesc)}`,
+        pageCount
+      );
+      if (parsedCount) {
+        totalUnits = parsedCount;
+        totalUnitsEstimated = !pageCount && !/collect(?:s|ing)\b/i.test(`${rawTitle} ${rawSubtitle} ${rawDesc}`);
+      } else {
+        totalUnits = fallbackEstimatedComicIssueCount(`${rawTitle} ${rawSubtitle}`);
+        totalUnitsEstimated = true;
+      }
+    }
+  } else if (mediaType === 'manga') {
+    totalUnits = Math.max(1, Math.round((pageCount || 190) / 18));
+    totalUnitsEstimated = !pageCount;
+  } else {
+    totalUnits = Math.max(12, Math.min(80, Math.round((pageCount || 320) / 14)));
+    totalUnitsEstimated = !pageCount;
+  }
+
+  const baseOverview =
     stripHtml(rawDesc) ||
     `${title}${author ? ` by ${author}` : ''}${publisher ? ` · ${publisher}` : ''} (ISBN ${isbn13}).`;
+  const overview =
+    knownIsbnMatch?.edition.subtitle && !/collect(?:s|ing)\b/i.test(baseOverview)
+      ? `${knownIsbnMatch.edition.subtitle}. ${baseOverview}`
+      : baseOverview;
 
   const cleanGenres = subjects
     .map((s) => s.split('/')[0].trim())
@@ -2914,6 +3005,7 @@ export async function searchByIsbn(rawIsbn: string): Promise<LiveSearchResult[]>
       overview,
       director: author || publisher || 'Author',
       totalUnits,
+      totalUnitsEstimated,
       isbn: isbn13,
     },
   ];
@@ -4031,7 +4123,7 @@ async function searchComicSeries(query: string): Promise<LiveSearchResult[]> {
   }
 }
 
-export const COMIC_ISSUE_CACHE_VERSION = 'ca9';
+export const COMIC_ISSUE_CACHE_VERSION = 'ca10';
 
 export async function fetchComicSeriesIssues(
   wiki: ComicWikiSlug,
@@ -4064,6 +4156,7 @@ export async function fetchComicCollectionIssues(params: {
   title: string;
   isbn?: string;
   overview?: string;
+  collects?: string;
   publisher?: string;
   wiki?: ComicWikiSlug;
   pageTitle?: string;
@@ -4082,12 +4175,13 @@ export async function fetchComicCollectionIssues(params: {
       mode: 'collection',
       title: params.title,
       limit: String(Math.max(1, Math.min(120, Math.round(params.limit || 100)))),
-      v: '2',
+      v: '3',
     });
     if (params.isbn) qs.set('isbn', params.isbn);
     if (params.publisher) qs.set('publisher', params.publisher);
     if (params.wiki) qs.set('wiki', params.wiki);
     if (params.pageTitle) qs.set('pageTitle', params.pageTitle);
+    if (params.collects) qs.set('collects', params.collects.slice(0, 800));
     if (params.overview) qs.set('overview', params.overview.slice(0, 800));
 
     const res = await fetch(`/api/comic-series?${qs.toString()}`, {
@@ -5096,11 +5190,11 @@ const CURATED_COMIC_WIKI_MAP: Record<string, CuratedComicWikiRule> = {
       if (slot <= 6) {
         return { pageTitle: `The Flash: Rebirth Vol 1 ${slot}`, issueLabel: `Rebirth #${slot}` };
       }
-      if (slot <= 12) {
+      if (slot <= 13) {
         const n = slot - 6;
         return { pageTitle: `The Flash Vol 3 ${n}`, issueLabel: `The Flash #${n}` };
       }
-      if (slot === 13) {
+      if (slot === 14) {
         return {
           pageTitle: 'The Flash Secret Files and Origins Vol 1 2010',
           issueLabel: 'Secret Files',

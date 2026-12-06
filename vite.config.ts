@@ -192,6 +192,7 @@ function comicSeriesDevPlugin(): Plugin {
               title: url.searchParams.get('title') || '',
               isbn: url.searchParams.get('isbn') || undefined,
               overview: url.searchParams.get('overview') || undefined,
+              collects: url.searchParams.get('collects') || undefined,
               publisher: url.searchParams.get('publisher') || undefined,
               wikiHint,
               pageTitleHint: url.searchParams.get('pageTitle') || undefined,
