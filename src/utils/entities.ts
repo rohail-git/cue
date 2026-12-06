@@ -1,4 +1,5 @@
 import type {
+  ComicWikiSlug,
   CueStoreState,
   EntityKind,
   EntityRef,
@@ -13,49 +14,82 @@ export interface CanonicalAliasTarget {
   slug: string;
   displayName: string;
   aliases: string[];
+  originDomain?: MediaDomain;
+  franchiseQuery?: string;
+  wikiTitle?: string;
+  comicWiki?: ComicWikiSlug;
 }
 
 export const CHARACTER_ALIASES: CanonicalAliasTarget[] = [
-  { slug: 'son-goku', displayName: 'Son Goku', aliases: ['goku', 'son goku', 'kakarot'] },
-  { slug: 'vegeta', displayName: 'Vegeta', aliases: ['vegeta', 'prince vegeta'] },
-  { slug: 'son-gohan', displayName: 'Son Gohan', aliases: ['gohan', 'son gohan'] },
-  { slug: 'piccolo', displayName: 'Piccolo', aliases: ['piccolo', 'ma junior'] },
-  { slug: 'monkey-d-luffy', displayName: 'Monkey D. Luffy', aliases: ['luffy', 'monkey d luffy', 'straw hat luffy'] },
-  { slug: 'roronoa-zoro', displayName: 'Roronoa Zoro', aliases: ['zoro', 'roronoa zoro'] },
-  { slug: 'naruto-uzumaki', displayName: 'Naruto Uzumaki', aliases: ['naruto', 'naruto uzumaki'] },
-  { slug: 'sasuke-uchiha', displayName: 'Sasuke Uchiha', aliases: ['sasuke', 'sasuke uchiha'] },
-  { slug: 'saitama', displayName: 'Saitama', aliases: ['saitama', 'caped baldy'] },
-  { slug: 'genos', displayName: 'Genos', aliases: ['genos', 'demon cyborg'] },
-  { slug: 'eren-yeager', displayName: 'Eren Yeager', aliases: ['eren yeager', 'eren jaeger'] },
-  { slug: 'levi-ackerman', displayName: 'Levi Ackerman', aliases: ['levi', 'levi ackerman'] },
-  { slug: 'tanjiro-kamado', displayName: 'Tanjiro Kamado', aliases: ['tanjiro', 'tanjiro kamado'] },
-  { slug: 'yuji-itadori', displayName: 'Yuji Itadori', aliases: ['yuji itadori', 'itadori'] },
-  { slug: 'satoru-gojo', displayName: 'Satoru Gojo', aliases: ['gojo', 'satoru gojo'] },
-  { slug: 'ichigo-kurosaki', displayName: 'Ichigo Kurosaki', aliases: ['ichigo', 'ichigo kurosaki'] },
-  { slug: 'guts', displayName: 'Guts', aliases: ['guts', 'black swordsman'] },
-  { slug: 'thorfinn', displayName: 'Thorfinn', aliases: ['thorfinn', 'thorfinn karlsefni'] },
-  { slug: 'denji', displayName: 'Denji', aliases: ['denji', 'chainsaw man'] },
-  { slug: 'spider-man', displayName: 'Spider-Man', aliases: ['spider man', 'spiderman', 'peter parker', 'peter benjamin parker'] },
-  { slug: 'miles-morales', displayName: 'Miles Morales', aliases: ['miles morales', 'spider man miles morales'] },
-  { slug: 'batman', displayName: 'Batman', aliases: ['batman', 'bruce wayne'] },
-  { slug: 'superman', displayName: 'Superman', aliases: ['superman', 'clark kent', 'kal el'] },
-  { slug: 'wonder-woman', displayName: 'Wonder Woman', aliases: ['wonder woman', 'diana prince'] },
-  { slug: 'the-flash', displayName: 'The Flash', aliases: ['flash', 'the flash', 'barry allen', 'wally west'] },
-  { slug: 'green-lantern', displayName: 'Green Lantern', aliases: ['green lantern', 'hal jordan', 'john stewart', 'kyle rayner'] },
-  { slug: 'joker', displayName: 'The Joker', aliases: ['joker', 'the joker'] },
-  { slug: 'nightwing', displayName: 'Nightwing', aliases: ['nightwing', 'dick grayson'] },
-  { slug: 'iron-man', displayName: 'Iron Man', aliases: ['iron man', 'tony stark'] },
-  { slug: 'captain-america', displayName: 'Captain America', aliases: ['captain america', 'steve rogers'] },
-  { slug: 'wolverine', displayName: 'Wolverine', aliases: ['wolverine', 'logan', 'james howlett'] },
-  { slug: 'daredevil', displayName: 'Daredevil', aliases: ['daredevil', 'matt murdock'] },
-  { slug: 'doctor-doom', displayName: 'Doctor Doom', aliases: ['doctor doom', 'dr doom', 'victor von doom'] },
-  { slug: 'invincible', displayName: 'Invincible', aliases: ['invincible', 'mark grayson'] },
-  { slug: 'geralt-of-rivia', displayName: 'Geralt of Rivia', aliases: ['geralt', 'geralt of rivia', 'white wolf'] },
-  { slug: 'arthur-morgan', displayName: 'Arthur Morgan', aliases: ['arthur morgan'] },
-  { slug: 'joel-miller', displayName: 'Joel Miller', aliases: ['joel', 'joel miller'] },
-  { slug: 'ellie', displayName: 'Ellie', aliases: ['ellie', 'ellie williams'] },
-  { slug: 'kratos', displayName: 'Kratos', aliases: ['kratos'] },
-  { slug: 'master-chief', displayName: 'Master Chief', aliases: ['master chief', 'john 117'] },
+  // Anime / Manga icons
+  { slug: 'son-goku', displayName: 'Son Goku', aliases: ['goku', 'son goku', 'kakarot'], originDomain: 'read', franchiseQuery: 'Dragon Ball', wikiTitle: 'Goku' },
+  { slug: 'vegeta', displayName: 'Vegeta', aliases: ['vegeta', 'prince vegeta'], originDomain: 'read', franchiseQuery: 'Dragon Ball', wikiTitle: 'Vegeta' },
+  { slug: 'son-gohan', displayName: 'Son Gohan', aliases: ['gohan', 'son gohan'], originDomain: 'read', franchiseQuery: 'Dragon Ball', wikiTitle: 'Gohan' },
+  { slug: 'piccolo', displayName: 'Piccolo', aliases: ['piccolo', 'ma junior'], originDomain: 'read', franchiseQuery: 'Dragon Ball', wikiTitle: 'Piccolo (Dragon Ball)' },
+  { slug: 'monkey-d-luffy', displayName: 'Monkey D. Luffy', aliases: ['luffy', 'monkey d luffy', 'straw hat luffy'], originDomain: 'read', franchiseQuery: 'One Piece', wikiTitle: 'Monkey D. Luffy' },
+  { slug: 'roronoa-zoro', displayName: 'Roronoa Zoro', aliases: ['zoro', 'roronoa zoro'], originDomain: 'read', franchiseQuery: 'One Piece', wikiTitle: 'Roronoa Zoro' },
+  { slug: 'naruto-uzumaki', displayName: 'Naruto Uzumaki', aliases: ['naruto', 'naruto uzumaki'], originDomain: 'read', franchiseQuery: 'Naruto', wikiTitle: 'Naruto Uzumaki' },
+  { slug: 'sasuke-uchiha', displayName: 'Sasuke Uchiha', aliases: ['sasuke', 'sasuke uchiha'], originDomain: 'read', franchiseQuery: 'Naruto', wikiTitle: 'Sasuke Uchiha' },
+  { slug: 'saitama', displayName: 'Saitama', aliases: ['saitama', 'caped baldy'], originDomain: 'read', franchiseQuery: 'One-Punch Man', wikiTitle: 'Saitama (One-Punch Man)' },
+  { slug: 'genos', displayName: 'Genos', aliases: ['genos', 'demon cyborg'], originDomain: 'read', franchiseQuery: 'One-Punch Man' },
+  { slug: 'eren-yeager', displayName: 'Eren Yeager', aliases: ['eren yeager', 'eren jaeger'], originDomain: 'read', franchiseQuery: 'Attack on Titan', wikiTitle: 'Eren Yeager' },
+  { slug: 'levi-ackerman', displayName: 'Levi Ackerman', aliases: ['levi', 'levi ackerman'], originDomain: 'read', franchiseQuery: 'Attack on Titan', wikiTitle: 'Levi Ackerman' },
+  { slug: 'tanjiro-kamado', displayName: 'Tanjiro Kamado', aliases: ['tanjiro', 'tanjiro kamado'], originDomain: 'read', franchiseQuery: 'Demon Slayer', wikiTitle: 'Tanjiro Kamado' },
+  { slug: 'yuji-itadori', displayName: 'Yuji Itadori', aliases: ['yuji itadori', 'itadori'], originDomain: 'read', franchiseQuery: 'Jujutsu Kaisen', wikiTitle: 'Yuji Itadori' },
+  { slug: 'satoru-gojo', displayName: 'Satoru Gojo', aliases: ['gojo', 'satoru gojo'], originDomain: 'read', franchiseQuery: 'Jujutsu Kaisen', wikiTitle: 'Satoru Gojo' },
+  { slug: 'ichigo-kurosaki', displayName: 'Ichigo Kurosaki', aliases: ['ichigo', 'ichigo kurosaki'], originDomain: 'read', franchiseQuery: 'Bleach', wikiTitle: 'Ichigo Kurosaki' },
+  { slug: 'guts', displayName: 'Guts', aliases: ['guts', 'black swordsman'], originDomain: 'read', franchiseQuery: 'Berserk', wikiTitle: 'Guts (Berserk)' },
+  { slug: 'thorfinn', displayName: 'Thorfinn', aliases: ['thorfinn', 'thorfinn karlsefni'], originDomain: 'read', franchiseQuery: 'Vinland Saga' },
+  { slug: 'denji', displayName: 'Denji', aliases: ['denji', 'chainsaw man'], originDomain: 'read', franchiseQuery: 'Chainsaw Man', wikiTitle: 'Chainsaw Man' },
+
+  // Comic & Book icons
+  { slug: 'spider-man', displayName: 'Spider-Man', aliases: ['spider man', 'spiderman', 'peter parker', 'peter benjamin parker'], originDomain: 'read', franchiseQuery: 'Spider-Man', wikiTitle: 'Spider-Man', comicWiki: 'marvel' },
+  { slug: 'miles-morales', displayName: 'Miles Morales', aliases: ['miles morales', 'spider man miles morales'], originDomain: 'read', franchiseQuery: 'Miles Morales', wikiTitle: 'Miles Morales', comicWiki: 'marvel' },
+  { slug: 'batman', displayName: 'Batman', aliases: ['batman', 'bruce wayne', 'batman bruce wayne'], originDomain: 'read', franchiseQuery: 'Batman', wikiTitle: 'Batman', comicWiki: 'dc' },
+  { slug: 'superman', displayName: 'Superman', aliases: ['superman', 'clark kent', 'kal el'], originDomain: 'read', franchiseQuery: 'Superman', wikiTitle: 'Superman', comicWiki: 'dc' },
+  { slug: 'wonder-woman', displayName: 'Wonder Woman', aliases: ['wonder woman', 'diana prince'], originDomain: 'read', franchiseQuery: 'Wonder Woman', wikiTitle: 'Wonder Woman', comicWiki: 'dc' },
+  { slug: 'the-flash', displayName: 'The Flash', aliases: ['flash', 'the flash', 'barry allen', 'wally west'], originDomain: 'read', franchiseQuery: 'Flash', wikiTitle: 'Flash (DC Comics character)', comicWiki: 'dc' },
+  { slug: 'green-lantern', displayName: 'Green Lantern', aliases: ['green lantern', 'hal jordan', 'john stewart', 'kyle rayner', 'guy gardner'], originDomain: 'read', franchiseQuery: 'Green Lantern', wikiTitle: 'Green Lantern', comicWiki: 'dc' },
+  { slug: 'joker', displayName: 'The Joker', aliases: ['joker', 'the joker'], originDomain: 'read', franchiseQuery: 'Joker', wikiTitle: 'Joker (character)', comicWiki: 'dc' },
+  { slug: 'nightwing', displayName: 'Nightwing', aliases: ['nightwing', 'dick grayson'], originDomain: 'read', franchiseQuery: 'Nightwing', wikiTitle: 'Nightwing', comicWiki: 'dc' },
+  { slug: 'iron-man', displayName: 'Iron Man', aliases: ['iron man', 'tony stark'], originDomain: 'read', franchiseQuery: 'Iron Man', wikiTitle: 'Iron Man', comicWiki: 'marvel' },
+  { slug: 'captain-america', displayName: 'Captain America', aliases: ['captain america', 'steve rogers'], originDomain: 'read', franchiseQuery: 'Captain America', wikiTitle: 'Captain America', comicWiki: 'marvel' },
+  { slug: 'wolverine', displayName: 'Wolverine', aliases: ['wolverine', 'logan', 'james howlett'], originDomain: 'read', franchiseQuery: 'Wolverine', wikiTitle: 'Wolverine (character)', comicWiki: 'marvel' },
+  { slug: 'daredevil', displayName: 'Daredevil', aliases: ['daredevil', 'matt murdock'], originDomain: 'read', franchiseQuery: 'Daredevil', wikiTitle: 'Daredevil (Marvel Comics character)', comicWiki: 'marvel' },
+  { slug: 'doctor-doom', displayName: 'Doctor Doom', aliases: ['doctor doom', 'dr doom', 'victor von doom'], originDomain: 'read', franchiseQuery: 'Fantastic Four', wikiTitle: 'Doctor Doom', comicWiki: 'marvel' },
+  { slug: 'invincible', displayName: 'Invincible', aliases: ['invincible', 'mark grayson'], originDomain: 'read', franchiseQuery: 'Invincible', wikiTitle: 'Invincible (character)', comicWiki: 'imagecomics' },
+  { slug: 'geralt-of-rivia', displayName: 'Geralt of Rivia', aliases: ['geralt', 'geralt of rivia', 'white wolf'], originDomain: 'read', franchiseQuery: 'The Witcher', wikiTitle: 'Geralt of Rivia' },
+
+  // Game icons
+  { slug: 'ryu', displayName: 'Ryu', aliases: ['ryu', 'ryu street fighter'], originDomain: 'play', franchiseQuery: 'Street Fighter', wikiTitle: 'Ryu (Street Fighter)' },
+  { slug: 'chun-li', displayName: 'Chun-Li', aliases: ['chun li', 'chun-li'], originDomain: 'play', franchiseQuery: 'Street Fighter', wikiTitle: 'Chun-Li' },
+  { slug: 'ken-masters', displayName: 'Ken Masters', aliases: ['ken', 'ken masters'], originDomain: 'play', franchiseQuery: 'Street Fighter', wikiTitle: 'Ken Masters' },
+  { slug: 'akuma', displayName: 'Akuma', aliases: ['akuma', 'gouki'], originDomain: 'play', franchiseQuery: 'Street Fighter', wikiTitle: 'Akuma (Street Fighter)' },
+  { slug: 'kratos', displayName: 'Kratos', aliases: ['kratos'], originDomain: 'play', franchiseQuery: 'God of War', wikiTitle: 'Kratos (God of War)' },
+  { slug: 'master-chief', displayName: 'Master Chief', aliases: ['master chief', 'john 117'], originDomain: 'play', franchiseQuery: 'Halo', wikiTitle: 'Master Chief (Halo)' },
+  { slug: 'cloud-strife', displayName: 'Cloud Strife', aliases: ['cloud strife', 'cloud'], originDomain: 'play', franchiseQuery: 'Final Fantasy VII', wikiTitle: 'Cloud Strife' },
+  { slug: 'sephiroth', displayName: 'Sephiroth', aliases: ['sephiroth'], originDomain: 'play', franchiseQuery: 'Final Fantasy VII', wikiTitle: 'Sephiroth (Final Fantasy)' },
+  { slug: 'solid-snake', displayName: 'Solid Snake', aliases: ['solid snake', 'snake'], originDomain: 'play', franchiseQuery: 'Metal Gear', wikiTitle: 'Solid Snake' },
+  { slug: 'mario', displayName: 'Mario', aliases: ['mario', 'super mario'], originDomain: 'play', franchiseQuery: 'Super Mario', wikiTitle: 'Mario' },
+  { slug: 'link', displayName: 'Link', aliases: ['link', 'link zelda'], originDomain: 'play', franchiseQuery: 'The Legend of Zelda', wikiTitle: 'Link (The Legend of Zelda)' },
+  { slug: 'sonic-the-hedgehog', displayName: 'Sonic the Hedgehog', aliases: ['sonic', 'sonic the hedgehog'], originDomain: 'play', franchiseQuery: 'Sonic the Hedgehog', wikiTitle: 'Sonic the Hedgehog (character)' },
+  { slug: 'lara-croft', displayName: 'Lara Croft', aliases: ['lara croft'], originDomain: 'play', franchiseQuery: 'Tomb Raider', wikiTitle: 'Lara Croft' },
+  { slug: 'leon-s-kennedy', displayName: 'Leon S. Kennedy', aliases: ['leon s kennedy', 'leon kennedy'], originDomain: 'play', franchiseQuery: 'Resident Evil', wikiTitle: 'Leon S. Kennedy' },
+  { slug: 'arthur-morgan', displayName: 'Arthur Morgan', aliases: ['arthur morgan'], originDomain: 'play', franchiseQuery: 'Red Dead Redemption', wikiTitle: 'Arthur Morgan' },
+  { slug: 'joel-miller', displayName: 'Joel Miller', aliases: ['joel', 'joel miller'], originDomain: 'play', franchiseQuery: 'The Last of Us', wikiTitle: 'Joel (The Last of Us)' },
+  { slug: 'ellie', displayName: 'Ellie', aliases: ['ellie', 'ellie williams'], originDomain: 'play', franchiseQuery: 'The Last of Us', wikiTitle: 'Ellie (The Last of Us)' },
+  { slug: 'scorpion', displayName: 'Scorpion', aliases: ['scorpion', 'hanzo hasashi'], originDomain: 'play', franchiseQuery: 'Mortal Kombat', wikiTitle: 'Scorpion (Mortal Kombat)' },
+  { slug: 'sub-zero', displayName: 'Sub-Zero', aliases: ['sub zero', 'sub-zero', 'kuai liang', 'bi han'], originDomain: 'play', franchiseQuery: 'Mortal Kombat', wikiTitle: 'Sub-Zero (Mortal Kombat)' },
+
+  // Screen icons
+  { slug: 'spock', displayName: 'Spock', aliases: ['spock', 'mr spock', 'lieutenant spock', 'commander spock'], originDomain: 'watch', franchiseQuery: 'Star Trek', wikiTitle: 'Spock' },
+  { slug: 'captain-christopher-pike', displayName: 'Captain Christopher Pike', aliases: ['christopher pike', 'captain christopher pike', 'captain pike'], originDomain: 'watch', franchiseQuery: 'Star Trek', wikiTitle: 'Christopher Pike (Star Trek)' },
+  { slug: 'james-t-kirk', displayName: 'James T. Kirk', aliases: ['kirk', 'james t kirk', 'captain kirk', 'captain james t kirk'], originDomain: 'watch', franchiseQuery: 'Star Trek', wikiTitle: 'James T. Kirk' },
+  { slug: 'christine-chapel', displayName: 'Christine Chapel', aliases: ['christine chapel', 'nurse chapel'], originDomain: 'watch', franchiseQuery: 'Star Trek', wikiTitle: 'Christine Chapel' },
+  { slug: 'darth-vader', displayName: 'Darth Vader', aliases: ['darth vader', 'anakin skywalker'], originDomain: 'watch', franchiseQuery: 'Star Wars', wikiTitle: 'Darth Vader' },
+  { slug: 'luke-skywalker', displayName: 'Luke Skywalker', aliases: ['luke skywalker'], originDomain: 'watch', franchiseQuery: 'Star Wars', wikiTitle: 'Luke Skywalker' },
+  { slug: 'tony-soprano', displayName: 'Tony Soprano', aliases: ['tony soprano'], originDomain: 'watch', franchiseQuery: 'The Sopranos', wikiTitle: 'Tony Soprano' },
+  { slug: 'walter-white', displayName: 'Walter White', aliases: ['walter white', 'heisenberg'], originDomain: 'watch', franchiseQuery: 'Breaking Bad', wikiTitle: 'Walter White (Breaking Bad)' },
 ];
 
 const ALIAS_LOOKUP = new Map<string, CanonicalAliasTarget>();
@@ -137,14 +171,58 @@ export function buildCanonicalEntityId(
   };
 }
 
+/** Returns canonical metadata (origin medium, franchise query, Wikipedia title, comic wiki) for a known character. */
+export function getCanonicalCharacterMeta(
+  entity: Pick<EntityRef, 'kind' | 'canonicalId' | 'name'>
+): CanonicalAliasTarget | undefined {
+  if (entity.kind !== 'character') return undefined;
+  const slug = entity.canonicalId.replace(/^character:/, '');
+  const bySlug = CHARACTER_ALIASES.find((a) => a.slug === slug);
+  if (bySlug) return bySlug;
+  return ALIAS_LOOKUP.get(normalizeEntityName(entity.name));
+}
+
+/** Returns canonical iconic characters belonging to a matched game/media franchise title. */
+export function getCuratedFranchiseCharacters(
+  title: string,
+  franchise?: string
+): EntityRef[] {
+  const titleNorm = normalizeEntityName(title);
+  const franchiseNorm = normalizeEntityName(franchise || '');
+  const haystack = `${titleNorm} ${franchiseNorm}`.trim();
+  if (!haystack) return [];
+
+  const matches: EntityRef[] = [];
+  for (const target of CHARACTER_ALIASES) {
+    if (!target.franchiseQuery) continue;
+    const fqNorm = normalizeEntityName(target.franchiseQuery);
+    if (!fqNorm) continue;
+    if (
+      haystack.includes(fqNorm) ||
+      (franchiseNorm && fqNorm.includes(franchiseNorm) && franchiseNorm.length >= 4)
+    ) {
+      matches.push(
+        createEntityRef({
+          kind: 'character',
+          name: target.displayName,
+          role: target.franchiseQuery,
+          domainHint: target.originDomain || 'play',
+          sourceContextTitle: title,
+          ...(target.comicWiki ? { comicWiki: target.comicWiki } : {}),
+        })
+      );
+    }
+  }
+  return matches.slice(0, 6);
+}
+
 /** Returns all lowercase normalized names/aliases associated with an entity for cross-library matching. */
 export function getEntitySearchAliases(entity: Pick<EntityRef, 'kind' | 'canonicalId' | 'name'>): string[] {
   const norm = normalizeEntityName(entity.name);
   const out = new Set<string>();
   if (norm) out.add(norm);
   if (entity.kind === 'character') {
-    const slug = entity.canonicalId.replace(/^character:/, '');
-    const target = CHARACTER_ALIASES.find((a) => a.slug === slug) || ALIAS_LOOKUP.get(norm);
+    const target = getCanonicalCharacterMeta(entity);
     if (target) {
       for (const a of target.aliases) out.add(a);
     }
@@ -158,6 +236,7 @@ export function createEntityRef(input: {
   name: string;
   role?: string;
   avatarUrl?: string;
+  fallbackAvatarUrl?: string;
   domainHint?: MediaDomain;
   sourceContextTitle?: string;
   tmdbPersonId?: number;
@@ -172,6 +251,7 @@ export function createEntityRef(input: {
     name: canonicalName,
     ...(input.role ? { role: input.role } : {}),
     ...(input.avatarUrl ? { avatarUrl: input.avatarUrl } : {}),
+    ...(input.fallbackAvatarUrl ? { fallbackAvatarUrl: input.fallbackAvatarUrl } : {}),
     ...(input.domainHint ? { domainHint: input.domainHint } : {}),
     ...(input.sourceContextTitle ? { sourceContextTitle: input.sourceContextTitle } : {}),
     ...(input.tmdbPersonId ? { tmdbPersonId: input.tmdbPersonId } : {}),
@@ -269,6 +349,7 @@ export function dedupeEntityRefs(refs: EntityRef[], maxCount = 8): EntityRef[] {
     byId.set(ref.canonicalId, {
       ...existing,
       avatarUrl: existing.avatarUrl || ref.avatarUrl,
+      fallbackAvatarUrl: existing.fallbackAvatarUrl || ref.fallbackAvatarUrl,
       tmdbPersonId: existing.tmdbPersonId || ref.tmdbPersonId,
       anilistId: existing.anilistId || ref.anilistId,
       igdbCompanyName: existing.igdbCompanyName || ref.igdbCompanyName,
@@ -302,7 +383,8 @@ export interface LocalEntityWorkMatch {
 function showMatchesEntity(
   s: Show,
   entity: EntityRef,
-  aliases: string[]
+  aliases: string[],
+  franchiseNorm?: string
 ): string | null {
   if (entity.kind === 'cast') {
     const hit = (s.cast || []).find(
@@ -321,6 +403,9 @@ function showMatchesEntity(
     if (hit) return hit.actor ? `Played by ${hit.actor}` : 'Character';
     const titleNorm = normalizeEntityName(s.title);
     if (aliases.some((a) => a.length >= 4 && titleNorm.includes(a))) return 'Featured';
+    if (franchiseNorm && franchiseNorm.length >= 4 && titleNorm.includes(franchiseNorm)) {
+      return 'Featured';
+    }
   }
   if (entity.kind === 'creator') {
     const creatorHit = (s.creators || []).find(
@@ -336,7 +421,8 @@ function showMatchesEntity(
 function movieMatchesEntity(
   m: Movie,
   entity: EntityRef,
-  aliases: string[]
+  aliases: string[],
+  franchiseNorm?: string
 ): string | null {
   if (entity.kind === 'cast') {
     const hit = (m.cast || []).find(
@@ -355,6 +441,9 @@ function movieMatchesEntity(
     if (hit) return hit.actor ? `Played by ${hit.actor}` : 'Character';
     const titleNorm = normalizeEntityName(m.title);
     if (aliases.some((a) => a.length >= 4 && titleNorm.includes(a))) return 'Featured';
+    if (franchiseNorm && franchiseNorm.length >= 4 && titleNorm.includes(franchiseNorm)) {
+      return 'Featured';
+    }
   }
   if (entity.kind === 'creator') {
     const dirs = splitCreatorNames(m.director);
@@ -371,7 +460,8 @@ function movieMatchesEntity(
 function readMatchesEntity(
   r: ReadItem,
   entity: EntityRef,
-  aliases: string[]
+  aliases: string[],
+  franchiseNorm?: string
 ): string | null {
   if (entity.kind === 'creator') {
     const topCreators = splitCreatorNames(r.creator);
@@ -392,6 +482,9 @@ function readMatchesEntity(
     if (aliases.some((a) => a.length >= 4 && titleNorm.includes(a))) {
       return 'Lead / Featured';
     }
+    if (franchiseNorm && franchiseNorm.length >= 4 && titleNorm.includes(franchiseNorm)) {
+      return 'Featured';
+    }
   }
   return null;
 }
@@ -399,7 +492,8 @@ function readMatchesEntity(
 function gameMatchesEntity(
   g: GameItem,
   entity: EntityRef,
-  aliases: string[]
+  aliases: string[],
+  franchiseNorm?: string
 ): string | null {
   if (entity.kind === 'creator') {
     const devs = splitCreatorNames(g.developer);
@@ -409,7 +503,11 @@ function gameMatchesEntity(
   }
   if (entity.kind === 'character') {
     const titleNorm = normalizeEntityName(g.title);
-    if (aliases.some((a) => a.length >= 4 && titleNorm.includes(a))) {
+    const gfNorm = normalizeEntityName(g.franchise || '');
+    if (
+      aliases.some((a) => a.length >= 4 && (titleNorm.includes(a) || gfNorm.includes(a))) ||
+      (franchiseNorm && franchiseNorm.length >= 4 && (titleNorm.includes(franchiseNorm) || gfNorm.includes(franchiseNorm)))
+    ) {
       return 'Featured';
     }
   }
@@ -423,13 +521,15 @@ export function collectLocalLibraryWorksForEntity(
 ): LocalEntityWorkMatch[] {
   const aliases = getEntitySearchAliases(entity);
   if (aliases.length === 0) return [];
+  const meta = getCanonicalCharacterMeta(entity);
+  const franchiseNorm = meta?.franchiseQuery ? normalizeEntityName(meta.franchiseQuery) : undefined;
   const results: LocalEntityWorkMatch[] = [];
 
   for (const id of state.showOrder) {
     const s = state.shows[id];
     const p = state.showProgress[id];
     if (!s || !p?.bookmarked) continue;
-    const roleNote = showMatchesEntity(s, entity, aliases);
+    const roleNote = showMatchesEntity(s, entity, aliases, franchiseNorm);
     if (!roleNote) continue;
     results.push({
       domain: 'watch',
@@ -451,7 +551,7 @@ export function collectLocalLibraryWorksForEntity(
     const m = state.movies[id];
     const p = state.movieProgress[id];
     if (!m || !p) continue;
-    const roleNote = movieMatchesEntity(m, entity, aliases);
+    const roleNote = movieMatchesEntity(m, entity, aliases, franchiseNorm);
     if (!roleNote) continue;
     results.push({
       domain: 'watch',
@@ -472,7 +572,7 @@ export function collectLocalLibraryWorksForEntity(
     const r = state.readItems[id];
     const p = state.readProgress[id];
     if (!r || !p?.bookmarked) continue;
-    const roleNote = readMatchesEntity(r, entity, aliases);
+    const roleNote = readMatchesEntity(r, entity, aliases, franchiseNorm);
     if (!roleNote) continue;
     results.push({
       domain: 'read',
@@ -494,7 +594,7 @@ export function collectLocalLibraryWorksForEntity(
     const g = state.games[id];
     const p = state.gameProgress[id];
     if (!g || !p?.bookmarked) continue;
-    const roleNote = gameMatchesEntity(g, entity, aliases);
+    const roleNote = gameMatchesEntity(g, entity, aliases, franchiseNorm);
     if (!roleNote) continue;
     results.push({
       domain: 'play',

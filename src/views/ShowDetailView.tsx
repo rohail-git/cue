@@ -34,7 +34,10 @@ import { FixMediaInfoModal } from '../components/FixMediaInfoModal';
 import { MediaImage } from '../components/MediaImage';
 import { PersonalNotesSection } from '../components/PersonalNotesSection';
 import { HeroRatingCard, RatingControl, SuggestedRatingBanner } from '../components/RatingControl';
-import { fetchAniListMediaCredits } from '../services/entityApi';
+import {
+  fetchAniListMediaCredits,
+  fetchTvMazeCharacterPortraits,
+} from '../services/entityApi';
 import {
   fetchAnimeEpisodeDetails,
   hydrateImportedShowStub,
@@ -46,6 +49,7 @@ import { getMediaCollectionBadge } from '../utils/collection';
 import {
   createEntityRef,
   isNonActingCreditRole,
+  normalizeEntityName,
   splitCharacterNames,
 } from '../utils/entities';
 import {
@@ -294,6 +298,9 @@ export function ShowDetailView({ showId }: { showId: string }) {
     characters: EntityRef[];
     creators: EntityRef[];
   }>({ characters: [], creators: [] });
+  const [tvCharPortraits, setTvCharPortraits] = useState<
+    Array<{ characterName: string; actorName: string; avatarUrl: string }>
+  >([]);
 
   useEffect(() => {
     if (!show || show.mediaType !== 'anime') {
@@ -309,6 +316,20 @@ export function ShowDetailView({ showId }: { showId: string }) {
     };
   }, [show?.id, show?.mediaType, show?.title]);
 
+  useEffect(() => {
+    if (!show || show.mediaType === 'anime') {
+      setTvCharPortraits([]);
+      return;
+    }
+    let cancelled = false;
+    fetchTvMazeCharacterPortraits(show.title, show.tvmazeId).then((res) => {
+      if (!cancelled) setTvCharPortraits(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [show?.id, show?.mediaType, show?.title, show?.tvmazeId]);
+
   const { entityCharacters, entityCast, entityCreators } = useMemo(() => {
     if (!show) {
       return {
@@ -318,20 +339,41 @@ export function ShowDetailView({ showId }: { showId: string }) {
       };
     }
     const actingCast = show.cast.filter((c) => !isNonActingCreditRole(c.character));
+    const findTvMazePortrait = (charName: string, actorName: string): string | undefined => {
+      if (tvCharPortraits.length === 0) return undefined;
+      const cNorm = normalizeEntityName(charName);
+      const aNorm = normalizeEntityName(actorName);
+      const byChar = tvCharPortraits.find((tv) => {
+        const tvNorm = normalizeEntityName(tv.characterName);
+        return (
+          tvNorm === cNorm ||
+          (cNorm.length >= 4 && tvNorm.includes(cNorm)) ||
+          (tvNorm.length >= 4 && cNorm.includes(tvNorm))
+        );
+      });
+      if (byChar) return byChar.avatarUrl;
+      const byActor = aNorm
+        ? tvCharPortraits.find((tv) => normalizeEntityName(tv.actorName) === aNorm)
+        : undefined;
+      return byActor?.avatarUrl;
+    };
+
     const characters: EntityRef[] =
       show.mediaType === 'anime' && aniCredits.characters.length > 0
         ? aniCredits.characters
         : actingCast.flatMap((c) =>
-            splitCharacterNames(c.character).map((charName) =>
-              createEntityRef({
+            splitCharacterNames(c.character).map((charName) => {
+              const tvCharImg = findTvMazePortrait(charName, c.actor);
+              return createEntityRef({
                 kind: 'character',
                 name: charName,
                 role: c.actor,
-                ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
+                ...(tvCharImg ? { avatarUrl: tvCharImg } : {}),
+                ...(c.avatarUrl ? { fallbackAvatarUrl: c.avatarUrl } : {}),
                 domainHint: 'watch',
                 sourceContextTitle: show.title,
-              })
-            )
+              });
+            })
           );
     const cast: EntityRef[] = actingCast.slice(0, 8).map((c) => {
       const parsedId = Number(c.id);
@@ -363,7 +405,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
       ...aniCredits.creators,
     ];
     return { entityCharacters: characters, entityCast: cast, entityCreators: creators };
-  }, [show, aniCredits]);
+  }, [show, aniCredits, tvCharPortraits]);
 
   if (!show || !stats) {
     return (

@@ -3,6 +3,7 @@ import {
   createEntityRef,
   collectLocalLibraryWorksForEntity,
   dedupeEntityRefs,
+  getCanonicalCharacterMeta,
   normalizeEntityName,
 } from '../utils/entities';
 import { findAnyStoredIdForLiveResult } from '../utils/libraryIdentity';
@@ -46,6 +47,162 @@ const inflightEntityLoads = new Map<string, Promise<EntityProfileResult>>();
 const PORTRAIT_CACHE_TTL_MS = 30 * 60 * 1000;
 const portraitCache = new Map<string, { ts: number; url: string | null }>();
 const inflightPortraitLookups = new Map<string, Promise<string | null>>();
+const tvMazeCharCache = new Map<
+  string,
+  { ts: number; data: Array<{ characterName: string; actorName: string; avatarUrl: string }> }
+>();
+const inflightTvMazeCharLookups = new Map<
+  string,
+  Promise<Array<{ characterName: string; actorName: string; avatarUrl: string }>>
+>();
+
+/** Fetches dedicated in-costume character portraits from TVMaze for a TV series. */
+export async function fetchTvMazeCharacterPortraits(
+  showTitle: string,
+  tvmazeId?: number
+): Promise<Array<{ characterName: string; actorName: string; avatarUrl: string }>> {
+  const cleanTitle = showTitle.trim();
+  if (!cleanTitle && !tvmazeId) return [];
+  const cacheKey = `${tvmazeId || ''}::${cleanTitle.toLowerCase()}`;
+  const cached = tvMazeCharCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < PORTRAIT_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const existing = inflightTvMazeCharLookups.get(cacheKey);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const url = tvmazeId
+        ? `https://api.tvmaze.com/shows/${tvmazeId}/cast`
+        : `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}&embed=cast`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(5500) });
+      if (!res.ok) return [];
+      const json = (await res.json()) as
+        | Array<{
+            person?: { name?: string };
+            character?: { name?: string; image?: { medium?: string; original?: string } };
+          }>
+        | {
+            _embedded?: {
+              cast?: Array<{
+                person?: { name?: string };
+                character?: { name?: string; image?: { medium?: string; original?: string } };
+              }>;
+            };
+          };
+      const rawCast = Array.isArray(json) ? json : json._embedded?.cast || [];
+      const out = rawCast
+        .map((c) => {
+          const img = c.character?.image?.medium || c.character?.image?.original || '';
+          const characterName = (c.character?.name || '').trim();
+          const actorName = (c.person?.name || '').trim();
+          if (!img || !characterName) return null;
+          return { characterName, actorName, avatarUrl: img };
+        })
+        .filter(
+          (x): x is { characterName: string; actorName: string; avatarUrl: string } =>
+            Boolean(x)
+        );
+      if (out.length > 0) {
+        tvMazeCharCache.set(cacheKey, { ts: Date.now(), data: out });
+      }
+      return out;
+    } catch {
+      return [];
+    } finally {
+      inflightTvMazeCharLookups.delete(cacheKey);
+    }
+  })();
+
+  inflightTvMazeCharLookups.set(cacheKey, task);
+  return task;
+}
+
+/** Fetches IGDB characters and mugshots for a given IGDB game id. */
+export async function fetchIgdbGameCharacters(igdbId?: number): Promise<EntityRef[]> {
+  if (!igdbId || igdbId <= 0) return [];
+  try {
+    const res = await fetch(`/api/igdb?action=game-characters&igdbId=${igdbId}`, {
+      signal: AbortSignal.timeout(6500),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      configured?: boolean;
+      items?: Array<{ id: number; name: string; avatarUrl?: string }>;
+    };
+    if (!data.configured || !Array.isArray(data.items)) return [];
+    return data.items
+      .filter((c) => Boolean(c.name))
+      .map((c) =>
+        createEntityRef({
+          kind: 'character',
+          name: c.name,
+          role: 'Game Character',
+          ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
+          domainHint: 'play',
+        })
+      );
+  } catch {
+    return [];
+  }
+}
+
+async function fetchIgdbSearchWorksForCharacter(
+  query: string
+): Promise<Array<{ live: LiveSearchResult; releaseDateIso?: string; roleNote?: string }>> {
+  const clean = query.trim();
+  if (clean.length < 2) return [];
+  try {
+    const res = await fetch(`/api/igdb?action=search&q=${encodeURIComponent(clean)}`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      configured?: boolean;
+      items?: Array<{
+        id: string;
+        igdbId: number;
+        title: string;
+        year: number;
+        rating: number;
+        posterUrl: string;
+        backdropUrl: string;
+        overview: string;
+        developer: string;
+        platforms: string[];
+        genres: string[];
+        franchise?: string;
+      }>;
+    };
+    if (!data.configured || !Array.isArray(data.items)) return [];
+    return data.items.slice(0, 20).map((g) => ({
+      live: {
+        domain: 'play' as const,
+        kind: 'game' as const,
+        id: g.id,
+        source: 'igdb' as const,
+        externalId: g.igdbId,
+        igdbId: g.igdbId,
+        title: g.title,
+        year: g.year,
+        mediaType: 'game' as const,
+        genres: g.genres,
+        rating: g.rating,
+        posterUrl: g.posterUrl,
+        backdropUrl: g.backdropUrl,
+        overview: g.overview,
+        director: g.developer,
+        platforms: g.platforms,
+        ...(g.franchise ? { franchise: g.franchise } : {}),
+      },
+      releaseDateIso: g.year ? `${g.year}-01-01` : undefined,
+      roleNote: 'Game Appearance',
+    }));
+  } catch {
+    return [];
+  }
+}
 
 const ICONIC_ANIME_SLUGS = new Set([
   'son-goku',
@@ -829,6 +986,9 @@ export async function fetchEntityProfileAndWorks(
 
   const isAnimeSlug = ICONIC_ANIME_SLUGS.has(slug);
   const isComicSlug = ICONIC_COMIC_SLUGS.has(slug);
+  const charMeta = entity.kind === 'character' ? getCanonicalCharacterMeta(entity) : undefined;
+  let canonicalIconicAvatar: string | undefined;
+  let aniListAvatar: string | undefined;
 
   const tasks: Array<Promise<void>> = [];
 
@@ -893,16 +1053,29 @@ export async function fetchEntityProfileAndWorks(
       }
     }
   } else {
-    // Character
-    if (entity.anilistId || isAnimeSlug || /main|supporting/i.test(entity.role || '')) {
+    // Character: resolve prominent canonical face + cross-media works across Watch, Read, and Play
+    if (charMeta?.wikiTitle) {
+      tasks.push(
+        fetchWikipediaBatchPortraits([charMeta.wikiTitle]).then((m) => {
+          const hit = m.get(charMeta.wikiTitle!.toLowerCase());
+          if (hit) canonicalIconicAvatar = hit;
+        })
+      );
+    }
+    if (
+      entity.anilistId ||
+      isAnimeSlug ||
+      charMeta?.franchiseQuery === 'Street Fighter' ||
+      /main|supporting/i.test(entity.role || '')
+    ) {
       tasks.push(
         fetchAniListEntityWorks(entity).then((res) => {
-          if (res.avatarUrl && !avatarUrl) avatarUrl = res.avatarUrl;
+          if (res.avatarUrl) aniListAvatar = res.avatarUrl;
           rawLiveEntries.push(...res.works);
         })
       );
     }
-    if (entity.comicWiki || isComicSlug) {
+    if (entity.comicWiki || charMeta?.comicWiki || isComicSlug) {
       tasks.push(
         fetchComicEntityWorks('character', entity.name).then((items) => {
           rawLiveEntries.push(...items);
@@ -910,22 +1083,52 @@ export async function fetchEntityProfileAndWorks(
       );
     }
     if (
+      Boolean(charMeta?.franchiseQuery) ||
       isComicSlug ||
       (!entity.anilistId && !isAnimeSlug && entity.domainHint === 'watch')
     ) {
       tasks.push(
-        fetchTmdbSearchWorksForCharacter(entity.name).then((items) => {
+        fetchTmdbSearchWorksForCharacter(charMeta?.franchiseQuery || entity.name).then((items) => {
           rawLiveEntries.push(...items);
         })
       );
+    }
+    if (
+      charMeta?.originDomain === 'play' ||
+      Boolean(charMeta?.franchiseQuery) ||
+      isComicSlug ||
+      entity.domainHint === 'play'
+    ) {
+      tasks.push(
+        fetchIgdbSearchWorksForCharacter(charMeta?.franchiseQuery || entity.name).then((items) => {
+          rawLiveEntries.push(...items);
+        })
+      );
+    }
+    if (!subtitle && charMeta?.franchiseQuery) {
+      subtitle = charMeta.franchiseQuery;
     }
   }
 
     await Promise.allSettled(tasks);
 
+    // Choose prominent canonical face by origin medium (never letting actor fallback beat true character art)
+    let resolvedAvatar = avatarUrl;
+    if (entity.kind === 'character') {
+      if (charMeta?.originDomain === 'read' && (entity.anilistId || isAnimeSlug)) {
+        resolvedAvatar = aniListAvatar || canonicalIconicAvatar || entity.avatarUrl || entity.fallbackAvatarUrl;
+      } else {
+        resolvedAvatar =
+          canonicalIconicAvatar ||
+          entity.avatarUrl ||
+          aniListAvatar ||
+          entity.fallbackAvatarUrl;
+      }
+    }
+
     const baseResult: EntityProfileResult = {
       entity,
-      avatarUrl,
+      avatarUrl: resolvedAvatar,
       subtitle,
       works: rawLiveEntries.map((e) => ({
         workKey: canonicalLiveWorkKey(e.live),
@@ -1113,7 +1316,12 @@ function doesWikiTitleMatchEntity(pageTitle: string, entityName: string): boolea
 }
 
 function getWikipediaDomainHint(entity: EntityRef): string {
-  if (entity.kind === 'character') return 'character';
+  if (entity.kind === 'character') {
+    const contextBase = entity.sourceContextTitle
+      ? entity.sourceContextTitle.replace(/[:(\-].*$/, '').trim()
+      : '';
+    return contextBase ? `${contextBase} character` : 'character';
+  }
   if (entity.comicWiki || /writer|artist|penciller|creator/i.test(entity.role || '')) {
     return 'comics';
   }
@@ -1307,13 +1515,28 @@ export async function resolveEntityPortraits(
         portraitCache.set(entity.canonicalId, { ts: Date.now(), url });
       };
 
-      // Source 1: Wikipedia batch (CORS-enabled)
-      const wikiTargets = Array.from(new Set(toResolve.map((e) => e.name)));
-      const wikiMap = await fetchWikipediaBatchPortraits(wikiTargets);
+      // Source 1: Wikipedia batch (CORS-enabled), preferring curated canonical wikiTitle when available
+      const wikiLookupKeyById = new Map<string, string>();
+      const wikiTargetSet = new Set<string>();
+      for (const e of toResolve) {
+        const meta = e.kind === 'character' ? getCanonicalCharacterMeta(e) : undefined;
+        if (meta?.wikiTitle) {
+          wikiLookupKeyById.set(e.canonicalId, meta.wikiTitle);
+          wikiTargetSet.add(meta.wikiTitle);
+        } else if (
+          e.kind !== 'character' ||
+          (e.name.trim().includes(' ') || e.name.trim().length >= 8)
+        ) {
+          wikiLookupKeyById.set(e.canonicalId, e.name);
+          wikiTargetSet.add(e.name);
+        }
+      }
+      const wikiMap = await fetchWikipediaBatchPortraits(Array.from(wikiTargetSet));
       const stillMissing: EntityRef[] = [];
 
       for (const e of toResolve) {
-        const hit = wikiMap.get(e.name.toLowerCase());
+        const lookupTitle = wikiLookupKeyById.get(e.canonicalId);
+        const hit = lookupTitle ? wikiMap.get(lookupTitle.toLowerCase()) : undefined;
         if (hit) {
           setHit(e, hit);
         } else {
@@ -1350,7 +1573,14 @@ export async function resolveEntityPortraits(
 
       // Source 4: Domain-hinted Wikipedia search fallback (capped at 4 misses)
       const searchCandidates = afterSource2And3
-        .filter((e) => e.kind === 'creator' || e.kind === 'character')
+        .filter((e) => {
+          if (e.kind === 'creator') return true;
+          if (e.kind !== 'character') return false;
+          const meta = getCanonicalCharacterMeta(e);
+          if (meta?.wikiTitle) return true;
+          const trimmed = e.name.trim();
+          return Boolean(e.sourceContextTitle) || trimmed.includes(' ') || trimmed.length >= 8;
+        })
         .slice(0, 4);
       await Promise.all(
         searchCandidates.map(async (e) => {

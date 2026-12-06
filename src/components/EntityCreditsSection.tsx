@@ -113,14 +113,15 @@ export function EntityCreditsSection({
 
         <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
           {items.map((item) => {
-            const avatar = item.avatarUrl || resolvedAvatars[item.canonicalId];
+            const resolvedPrimary = item.avatarUrl || resolvedAvatars[item.canonicalId];
+            const avatar = resolvedPrimary || item.fallbackAvatarUrl;
             const isLogo = avatar ? isStudioLogoCard(item, avatar) : false;
 
             return (
               <button
                 key={item.canonicalId}
                 type="button"
-                onClick={() => openEntity(item, avatar)}
+                onClick={() => openEntity(item, resolvedPrimary)}
                 className="w-[88px] sm:w-[96px] shrink-0 text-left group"
               >
                 <div

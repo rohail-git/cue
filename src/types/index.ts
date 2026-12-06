@@ -97,6 +97,7 @@ export interface EntityRef {
   name: string;
   role?: string;
   avatarUrl?: string;
+  fallbackAvatarUrl?: string;
   domainHint?: MediaDomain;
   sourceContextTitle?: string;
   tmdbPersonId?: number;

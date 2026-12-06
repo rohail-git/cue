@@ -591,6 +591,50 @@ export async function handleIgdbProxyRequest(
     return workPromise;
   }
 
+  if (action === 'game-characters') {
+    const igdbId = Number(params.get('igdbId') || '0');
+    if (!Number.isInteger(igdbId) || igdbId <= 0) {
+      return { status: 400, body: { configured: true, items: [] }, cacheControl: 'no-store' };
+    }
+    try {
+      const charRes = await fetch('https://api.igdb.com/v4/characters', {
+        method: 'POST',
+        headers: {
+          'Client-ID': clientId,
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+          'Content-Type': 'text/plain',
+        },
+        body: `fields id,name,mug_shot.image_id; where games = [${igdbId}]; limit 6;`,
+        signal: AbortSignal.timeout(6500),
+      });
+      if (!charRes.ok) {
+        return { status: 200, body: { configured: true, items: [] }, cacheControl: 'no-store' };
+      }
+      const list = (await charRes.json()) as Array<{
+        id: number;
+        name?: string;
+        mug_shot?: { image_id?: string };
+      }>;
+      const items = (Array.isArray(list) ? list : [])
+        .filter((c) => c.id && c.name)
+        .map((c) => ({
+          id: c.id,
+          name: c.name!.trim(),
+          avatarUrl: c.mug_shot?.image_id
+            ? `https://images.igdb.com/igdb/image/upload/t_cover_big/${c.mug_shot.image_id}.jpg`
+            : '',
+        }));
+      return {
+        status: 200,
+        body: { configured: true, items },
+        cacheControl: 'public, s-maxage=1800, stale-while-revalidate=21600',
+      };
+    } catch {
+      return { status: 200, body: { configured: true, items: [] }, cacheControl: 'no-store' };
+    }
+  }
+
   if (action === 'discover') {
     const mode = (params.get('mode') || 'trending').trim().toLowerCase();
     const limit = Math.max(8, Math.min(30, Number(params.get('limit') || '20') || 20));

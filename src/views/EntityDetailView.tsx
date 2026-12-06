@@ -192,7 +192,7 @@ export function EntityDetailView({ entity }: { entity: EntityRef }) {
     }
   };
 
-  const displayAvatar = profile?.avatarUrl || entity.avatarUrl;
+  const displayAvatar = profile?.avatarUrl || entity.avatarUrl || entity.fallbackAvatarUrl;
   const displaySubtitle = profile?.subtitle || entity.role;
 
   return (

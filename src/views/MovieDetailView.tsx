@@ -159,7 +159,7 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
           kind: 'character',
           name: charName,
           role: c.actor,
-          ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
+          ...(c.avatarUrl ? { fallbackAvatarUrl: c.avatarUrl } : {}),
           domainHint: 'watch',
           sourceContextTitle: movie.title,
         })
