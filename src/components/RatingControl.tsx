@@ -191,8 +191,8 @@ export function SuggestedRatingBanner({
 
   return (
     <div
-      className={`rounded-2xl bg-surface border border-white/[0.06] ${
-        compact ? 'px-3 py-2.5' : 'p-3.5'
+      className={`border-y border-white/[0.06] ${
+        compact ? 'py-2' : 'py-2.5'
       } flex items-center justify-between gap-3 flex-wrap`}
     >
       <div className="min-w-0">

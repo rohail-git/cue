@@ -413,7 +413,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
                 onManualRate={(r) => rateSeason(show.id, season.number, r, 'manual')}
               />
             ) : (
-              <div className="rounded-2xl bg-surface border border-white/[0.06] px-3 py-2 flex items-center justify-between gap-2">
+              <div className="py-2 border-y border-white/[0.06] flex items-center justify-between gap-2">
                 <span className="text-xs font-medium text-ink-dim">Rate Season {season.number}</span>
                 <RatingControl
                   size="sm"
@@ -1173,8 +1173,8 @@ export function ShowDetailView({ showId }: { showId: string }) {
             </>
           ) : (
             <>
-              {/* Advanced Card 1: Tracking Overview & Finished Date */}
-              <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 space-y-4 mb-5">
+              {/* Advanced Section 1: Tracking Overview & Finished Date */}
+              <section className="pt-2 pb-5 space-y-4">
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="font-semibold uppercase tracking-wider text-ink-dim">
@@ -1203,7 +1203,7 @@ export function ShowDetailView({ showId }: { showId: string }) {
                   </div>
                 </div>
 
-                <div className="rounded-2xl bg-background/50 border border-white/[0.05] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
+                <div className="py-2.5 border-y border-white/[0.06] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
                   <div className="py-3 px-2">
                     <p className="text-[10.5px] text-ink-faint uppercase tracking-wider font-semibold">
                       {stats.unreleasedEpisodes > 0 ? 'Aired' : 'Episodes'}
@@ -1251,8 +1251,8 @@ export function ShowDetailView({ showId }: { showId: string }) {
                 />
               </section>
 
-              {/* Advanced Card 2: Rating, About & Portrait Cast */}
-              <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 space-y-3.5 mb-5">
+              {/* Advanced Section 2: Rating, About & Portrait Cast */}
+              <section className="py-5 border-t border-white/[0.08] space-y-3.5">
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <h2 className="font-semibold text-[16px] text-ink">Show info</h2>
@@ -1354,8 +1354,8 @@ export function ShowDetailView({ showId }: { showId: string }) {
                 }
               />
 
-              {/* Advanced Card 4: Seasons & Episodes */}
-              <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 mb-5">
+              {/* Advanced Section 4: Seasons & Episodes */}
+              <section className="py-5 border-t border-white/[0.08]">
                 <div className="lg:hidden">{activeSeasonObj && renderSeasonColumn(activeSeasonObj, true)}</div>
 
                 <div className="hidden lg:block">

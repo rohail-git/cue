@@ -499,7 +499,7 @@ export function CollectionDetailCard({
   ].filter(Boolean);
 
   return (
-    <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 mb-5 space-y-2.5">
+    <section className="py-5 border-t border-white/[0.08] space-y-2.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
           <Archive className={`w-4 h-4 shrink-0 ${tokens.text}`} />

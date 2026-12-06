@@ -1589,7 +1589,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
               </section>
             </>
           ) : (
-            <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 space-y-4 mb-5">
+            <section className="pt-2 pb-5 space-y-4">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-semibold uppercase tracking-wider text-ink-dim">
                   {item.format === 'comic' ? 'Issue run progress' : 'Chapter progress'}
@@ -1641,7 +1641,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
                 </form>
               )}
 
-              <div className="rounded-2xl bg-background/50 border border-white/[0.05] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
+              <div className="py-2.5 border-y border-white/[0.06] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
                 <div className="py-3 px-2">
                   <p className="text-[10.5px] text-ink-faint uppercase tracking-wider font-semibold">
                     {stats.unreleasedCount > 0 ? 'Released' : stats.unitLabel}
@@ -1752,7 +1752,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
 
           {/* Advanced Compact Comic Edition Entry -> Separate Editions Page */}
           {detailMode === 'advanced' && item.format === 'comic' && (
-            <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 mb-5">
+            <section className="py-5 border-t border-white/[0.08]">
               <div className="flex items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2">
                   <Layers className="w-4 h-4 text-read shrink-0" />
@@ -1765,7 +1765,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
               <button
                 type="button"
                 onClick={() => pushRoute({ view: 'read-editions', readId: item.id })}
-                className="w-full rounded-2xl p-3 border border-white/[0.08] bg-background/50 hover:bg-surface-raised/70 flex items-center justify-between gap-3 text-left transition-colors"
+                className="w-full py-2.5 border-y border-white/[0.06] hover:bg-white/[0.02] flex items-center justify-between gap-3 text-left transition-colors"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-11 aspect-[2/3] rounded-lg overflow-hidden border border-white/10 shrink-0 bg-surface-raised">
@@ -1826,7 +1826,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
 
           {/* Advanced Smart Container: Overlapping Comic Runs & Collections (Frameless) */}
           {detailMode === 'advanced' && allSmartContainerEntries.length > 0 && (
-            <section className="py-4 mb-5 border-t border-b border-white/[0.08] space-y-2">
+            <section className="py-5 border-t border-white/[0.08] space-y-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-read flex items-center gap-1.5">
@@ -1852,7 +1852,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
 
           {/* Advanced Smart Container: Book Series */}
           {detailMode === 'advanced' && evalBookSeries && (
-            <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 mb-5 space-y-3">
+            <section className="py-5 border-t border-white/[0.08] space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-read flex items-center gap-1.5">
@@ -1956,7 +1956,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
 
           {/* Advanced Issue / Chapter Checklist & Unit Ratings */}
           {detailMode === 'advanced' && (
-            <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 mb-5 space-y-3">
+            <section className="py-5 border-t border-white/[0.08] space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h2 className="text-sm font-semibold text-ink">
                   {item.unit === 'issues' ? 'Issue checklist & ratings' : 'Chapter checklist & ratings'}
@@ -2038,7 +2038,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
                 })}
               </div>
 
-              <div className="rounded-2xl bg-background/70 border border-white/[0.06] px-3 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+              <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex items-center gap-2.5 min-w-0">
                   {item.format === 'comic' && (() => {
                     const selMeta = item.issueDetails?.[safeSelectedUnit];
@@ -2130,7 +2130,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
 
           {/* Advanced Info & Star Rating */}
           {detailMode === 'advanced' && (
-            <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 space-y-3.5 mb-5">
+            <section className="py-5 border-t border-white/[0.08] space-y-3.5">
               <div className="flex items-center justify-between gap-4">
                 <div>
                   <h2 className="font-semibold text-[16px] text-ink">About</h2>

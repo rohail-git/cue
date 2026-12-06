@@ -395,7 +395,7 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
           ) : (
             <>
               {evalCol && (
-                <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 mb-5 space-y-3">
+                <section className="pt-2 pb-5 space-y-3">
                   <div className="flex items-center justify-between gap-3 flex-wrap">
                     <div>
                       <p className="text-xs font-semibold uppercase tracking-wider text-watch">
@@ -492,9 +492,9 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
                 </section>
               )}
 
-              {/* Advanced Card 1: Watch Log & Completion Date */}
-              <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 space-y-4 mb-5">
-                <div className="rounded-2xl bg-background/50 border border-white/[0.05] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
+              {/* Advanced Section 1: Watch Log & Completion Date */}
+              <section className={`${evalCol ? 'py-5 border-t border-white/[0.08]' : 'pt-2 pb-5'} space-y-4`}>
+                <div className="py-2.5 border-y border-white/[0.06] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
                   <div className="py-3 px-2">
                     <p className="text-[10.5px] text-ink-faint uppercase tracking-wider font-semibold">
                       Watches
@@ -553,8 +553,8 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
                 />
               </section>
 
-              {/* Advanced Card 2: Rating, About & Cast */}
-              <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 space-y-3.5 mb-5">
+              {/* Advanced Section 2: Rating, About & Cast */}
+              <section className="py-5 border-t border-white/[0.08] space-y-3.5">
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <h2 className="font-semibold text-[16px] text-ink">Movie info</h2>

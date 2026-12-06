@@ -94,7 +94,7 @@ export function FinishedDateRow({
 
   if (!isFinished) {
     return (
-      <div className="rounded-2xl bg-background/45 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
+      <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between gap-3 flex-wrap">
         <div className="flex items-center gap-2 text-xs text-ink-faint">
           <CalendarCheck2 className="w-3.5 h-3.5 shrink-0" />
           <span>Not {verbLabel.toLowerCase()} yet</span>
@@ -114,7 +114,7 @@ export function FinishedDateRow({
   }
 
   return (
-    <div className="rounded-2xl bg-background/55 border border-white/[0.07] px-3.5 py-2.5 space-y-2.5">
+    <div className="pt-3 border-t border-white/[0.06] space-y-2.5">
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2 min-w-0">
           <CalendarCheck2 className="w-4 h-4 text-watched shrink-0" />
@@ -251,13 +251,13 @@ export function FinishedDateRow({
             <RotateCcw className="w-3 h-3" />
             <span>Completion Runs ({completedRuns.length})</span>
           </div>
-          <div className="space-y-1">
+          <div className="divide-y divide-white/[0.05]">
             {completedRuns.map((run, idx) => {
               const isEd = editingRunId === run.id;
               return (
                 <div
                   key={run.id}
-                  className="flex items-center justify-between gap-2 text-xs py-1 px-2 rounded-lg bg-surface/60"
+                  className="flex items-center justify-between gap-2 text-xs py-1.5"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="text-[11px] font-semibold text-ink-dim shrink-0">
@@ -350,7 +350,7 @@ export function CompactFinishedDateRow({
   const shellClass =
     variant === 'drawer'
       ? 'rounded-2xl bg-surface border border-white/8 p-3 space-y-2.5'
-      : 'rounded-xl bg-background/50 border border-white/[0.06] px-3 py-2 space-y-2';
+      : 'pt-2.5 border-t border-white/[0.06] space-y-2';
 
   return (
     <div className={shellClass}>

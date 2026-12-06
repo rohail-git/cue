@@ -245,9 +245,9 @@ export function JournalAdvancedStats({
   const ringOffset = ringCirc * (1 - stats.habits.completionRatePct / 100);
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="divide-y divide-white/[0.08] pb-6">
       {/* Scope Filter Bar */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
+      <div className="flex items-center justify-between gap-2 flex-wrap pb-4">
         <div className="flex items-center gap-1.5">
           {SCOPE_PILLS.map((pill) => {
             const active = scope === pill.id;
@@ -287,7 +287,7 @@ export function JournalAdvancedStats({
       </div>
 
       {/* 1. Hero Media Life Card */}
-      <section className="rounded-[24px] bg-surface border border-white/[0.06] p-5 space-y-3">
+      <section className="py-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <p className={`text-[11px] font-bold uppercase tracking-[0.14em] ${accent.text}`}>
             {scope === 'all'
@@ -357,7 +357,7 @@ export function JournalAdvancedStats({
       </section>
 
       {/* 2. Media Personality */}
-      <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3">
+      <section className="py-5 space-y-3">
         <div className="flex items-center gap-2">
           <Sunrise className={`w-4 h-4 ${accent.text}`} />
           <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-ink-dim">
@@ -367,7 +367,7 @@ export function JournalAdvancedStats({
 
         <div className="flex items-center gap-3.5">
           <div
-            className={`h-12 w-12 rounded-2xl border ${accent.border} ${accent.softBg} flex items-center justify-center shrink-0`}
+            className={`h-12 w-12 rounded-xl border ${accent.border} ${accent.softBg} flex items-center justify-center shrink-0`}
           >
             {scope === 'read' ? (
               <BookOpen className={`w-5 h-5 ${accent.text}`} />
@@ -404,7 +404,7 @@ export function JournalAdvancedStats({
       {/* Cue Mind Calibration / Taste DNA (Hidden from Cue tab during first boot <5 entries) */}
       <section
         aria-label="Cue Mind Taste Engine"
-        className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3"
+        className="py-5 space-y-3"
       >
         {!taste.isUnlocked ? (
           <>
@@ -523,14 +523,14 @@ export function JournalAdvancedStats({
       </section>
 
       {/* 3. Activity Comparison & Interactive 16-Week Pulse */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-2 px-0.5">
+      <section className="py-5 space-y-4">
+        <div className="flex items-center gap-2">
           <Activity className={`w-4 h-4 ${accent.text}`} />
           <h2 className="font-display font-bold text-[18px] text-ink">Activity</h2>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div className="rounded-[20px] bg-surface border border-white/[0.06] p-4">
+        <div className="py-2.5 border-y border-white/[0.06] grid grid-cols-2 divide-x divide-white/[0.06]">
+          <div className="pr-4">
             <p className="text-[10.5px] font-bold uppercase tracking-wider text-ink-faint">
               Last 7 Days
             </p>
@@ -553,7 +553,7 @@ export function JournalAdvancedStats({
             </p>
           </div>
 
-          <div className="rounded-[20px] bg-surface border border-white/[0.06] p-4">
+          <div className="pl-4">
             <p className="text-[10.5px] font-bold uppercase tracking-wider text-ink-faint">
               Last 30 Days
             </p>
@@ -578,7 +578,7 @@ export function JournalAdvancedStats({
         </div>
 
         {/* 16-Week Timeline Chart */}
-        <div className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3">
+        <div className="pt-1 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <div>
               <p className="text-xs font-semibold text-ink">16-Week Pulse</p>
@@ -663,7 +663,7 @@ export function JournalAdvancedStats({
       </section>
 
       {/* 4. Your Days Calendar Heatmap */}
-      <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3">
+      <section className="py-5 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5">
@@ -721,7 +721,7 @@ export function JournalAdvancedStats({
       </section>
 
       {/* 5. When You Engage (Day x Hour Heatmap) */}
-      <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3">
+      <section className="py-5 space-y-3">
         <div>
           <div className="flex items-center gap-1.5">
             <Clock className={`w-3.5 h-3.5 ${accent.text}`} />
@@ -775,8 +775,8 @@ export function JournalAdvancedStats({
       </section>
 
       {/* 6. Habits Completion Ring & Hall of Fame */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 flex items-center gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
+        <section className="py-5 md:pr-5 flex items-center gap-4">
           <div className="relative h-24 w-24 shrink-0 flex items-center justify-center">
             <svg className="h-24 w-24 -rotate-90" viewBox="0 0 88 88" aria-hidden="true">
               <circle
@@ -819,34 +819,34 @@ export function JournalAdvancedStats({
           </div>
         </section>
 
-        <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-2.5">
+        <section className="py-5 md:pl-5 space-y-3">
           <div className="flex items-center gap-1.5">
             <Trophy className={`w-4 h-4 ${accent.text}`} />
             <p className="font-display font-bold text-base text-ink">Hall of Fame</p>
           </div>
-          <div className="grid grid-cols-2 gap-2.5 text-xs">
-            <div className="rounded-2xl bg-background/60 border border-white/[0.04] p-2.5">
+          <div className="grid grid-cols-2 text-xs border-y border-white/[0.06]">
+            <div className="py-2.5 pr-3 border-b border-r border-white/[0.06]">
               <p className="text-[10px] uppercase tracking-wider text-ink-faint">Biggest Day</p>
               <p className="font-semibold text-ink mt-0.5 tabular-nums">
                 {stats.hallOfFame.biggestDayCount} {stats.hallOfFame.biggestDayCount === 1 ? 'log' : 'logs'}
               </p>
               <p className="text-[11px] text-ink-dim truncate">{stats.hallOfFame.biggestDayLabel}</p>
             </div>
-            <div className="rounded-2xl bg-background/60 border border-white/[0.04] p-2.5">
+            <div className="py-2.5 pl-3 border-b border-white/[0.06]">
               <p className="text-[10px] uppercase tracking-wider text-ink-faint">Best Month</p>
               <p className="font-semibold text-ink mt-0.5 truncate">{stats.hallOfFame.bestMonthLabel}</p>
               <p className="text-[11px] text-ink-dim truncate tabular-nums">
                 {stats.hallOfFame.bestMonthHoursLabel}
               </p>
             </div>
-            <div className="rounded-2xl bg-background/60 border border-white/[0.04] p-2.5">
+            <div className="py-2.5 pr-3 border-r border-white/[0.06]">
               <p className="text-[10px] uppercase tracking-wider text-ink-faint">Longest Streak</p>
               <p className="font-semibold text-ink mt-0.5 inline-flex items-center gap-1 tabular-nums">
                 <Flame className="w-3.5 h-3.5 text-read shrink-0" />
                 {stats.hallOfFame.longestStreakDays} days
               </p>
             </div>
-            <div className="rounded-2xl bg-background/60 border border-white/[0.04] p-2.5">
+            <div className="py-2.5 pl-3">
               <p className="text-[10px] uppercase tracking-wider text-ink-faint">Tracking Since</p>
               <p className="font-semibold text-ink mt-0.5 truncate">
                 {stats.hallOfFame.trackingSinceLabel}
@@ -862,7 +862,7 @@ export function JournalAdvancedStats({
       </div>
 
       {/* 7. Catching Up Backlog Forecast */}
-      <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3">
+      <section className="py-5 space-y-3">
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5">
             <Hourglass className={`w-4 h-4 ${accent.text}`} />
@@ -912,7 +912,7 @@ export function JournalAdvancedStats({
 
       {/* 8. Your Taste: Top 5 Invested Podium */}
       {stats.topInvested.length > 0 && (
-        <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-4">
+        <section className="py-5 space-y-4">
           <div className="flex items-center gap-1.5">
             <Award className={`w-4 h-4 ${accent.text}`} />
             <h2 className="font-display font-bold text-base text-ink">Most Time Invested</h2>
@@ -995,7 +995,7 @@ export function JournalAdvancedStats({
       )}
 
       {/* 9. Ratings & Histogram */}
-      <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3">
+      <section className="py-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <Star className="w-4 h-4 fill-read text-read" />
@@ -1006,20 +1006,20 @@ export function JournalAdvancedStats({
           </span>
         </div>
 
-        <div className="grid grid-cols-3 gap-2 text-center">
-          <div className="rounded-2xl bg-background/60 border border-white/[0.04] p-2.5">
+        <div className="py-2.5 border-y border-white/[0.06] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
+          <div className="px-2">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-watch">Watch</p>
             <p className="font-display font-bold text-lg text-ink mt-0.5 tabular-nums">
               {stats.ratings.watchAvg !== null ? `★ ${stats.ratings.watchAvg}` : '—'}
             </p>
           </div>
-          <div className="rounded-2xl bg-background/60 border border-white/[0.04] p-2.5">
+          <div className="px-2">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-read">Read</p>
             <p className="font-display font-bold text-lg text-ink mt-0.5 tabular-nums">
               {stats.ratings.readAvg !== null ? `★ ${stats.ratings.readAvg}` : '—'}
             </p>
           </div>
-          <div className="rounded-2xl bg-background/60 border border-white/[0.04] p-2.5">
+          <div className="px-2">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-play">Play</p>
             <p className="font-display font-bold text-lg text-ink mt-0.5 tabular-nums">
               {stats.ratings.playAvg !== null ? `★ ${stats.ratings.playAvg}` : '—'}
@@ -1066,73 +1066,77 @@ export function JournalAdvancedStats({
       </section>
 
       {/* 10. Top Genres & Moods */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        {stats.topGenres.length > 0 && (
-          <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-2.5">
-            <h2 className="font-display font-bold text-base text-ink">Top Genres</h2>
-            <div className="space-y-2">
-              {stats.topGenres.map((g) => (
-                <div key={g.name} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-ink font-medium">{g.name}</span>
-                    <span className="text-ink-dim tabular-nums">{g.count}</span>
+      {(stats.topGenres.length > 0 || stats.moods.length > 0 || stats.topSources.length > 0) && (
+        <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
+          {stats.topGenres.length > 0 && (
+            <section className="py-5 md:pr-5 space-y-2.5">
+              <h2 className="font-display font-bold text-base text-ink">Top Genres</h2>
+              <div className="space-y-2">
+                {stats.topGenres.map((g) => (
+                  <div key={g.name} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-ink font-medium">{g.name}</span>
+                      <span className="text-ink-dim tabular-nums">{g.count}</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${accent.bg} transition-all duration-300`}
+                        style={{ width: `${g.pct}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
-                    <div
-                      className={`h-full rounded-full ${accent.bg} transition-all duration-300`}
-                      style={{ width: `${g.pct}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-
-        <div className="space-y-3">
-          {stats.moods.length > 0 && (
-            <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-2.5">
-              <h2 className="font-display font-bold text-base text-ink">How You Felt</h2>
-              <div className="flex items-center gap-2 flex-wrap">
-                {stats.moods.map((m) => (
-                  <span
-                    key={m.key}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-background border border-white/10 text-xs font-medium text-ink"
-                  >
-                    <span>{m.emoji}</span>
-                    <span>{m.label}</span>
-                    <span className="text-ink-dim tabular-nums">{m.count}</span>
-                  </span>
                 ))}
               </div>
             </section>
           )}
 
-          {stats.topSources.length > 0 && (
-            <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-2.5">
-              <h2 className="font-display font-bold text-base text-ink">
-                Networks, Publishers & Platforms
-              </h2>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {stats.topSources.map((s) => (
-                  <span
-                    key={s.name}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-background border border-white/10 text-xs text-ink"
-                  >
-                    <span className="font-medium">{s.name}</span>
-                    <span className="text-ink-faint tabular-nums">{s.count}</span>
-                  </span>
-                ))}
-              </div>
-            </section>
+          {(stats.moods.length > 0 || stats.topSources.length > 0) && (
+            <div className={`divide-y divide-white/[0.08] ${stats.topGenres.length > 0 ? 'md:pl-5' : 'md:col-span-2'}`}>
+              {stats.moods.length > 0 && (
+                <section className="py-5 space-y-2.5">
+                  <h2 className="font-display font-bold text-base text-ink">How You Felt</h2>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {stats.moods.map((m) => (
+                      <span
+                        key={m.key}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-background border border-white/10 text-xs font-medium text-ink"
+                      >
+                        <span>{m.emoji}</span>
+                        <span>{m.label}</span>
+                        <span className="text-ink-dim tabular-nums">{m.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {stats.topSources.length > 0 && (
+                <section className="py-5 space-y-2.5">
+                  <h2 className="font-display font-bold text-base text-ink">
+                    Networks, Publishers & Platforms
+                  </h2>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {stats.topSources.map((s) => (
+                      <span
+                        key={s.name}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-background border border-white/10 text-xs text-ink"
+                      >
+                        <span className="font-medium">{s.name}</span>
+                        <span className="text-ink-faint tabular-nums">{s.count}</span>
+                      </span>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
           )}
         </div>
-      </div>
+      )}
 
       {/* 11. Creators & Decades */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-white/[0.08]">
         {stats.topCreators.length > 0 && (
-          <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-2.5">
+          <section className="py-5 md:pr-5 space-y-2.5">
             <h2 className="font-display font-bold text-base text-ink">
               Creators & Studios You Return To
             </h2>
@@ -1159,7 +1163,7 @@ export function JournalAdvancedStats({
           </section>
         )}
 
-        <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3">
+        <section className={`py-5 space-y-3 ${stats.topCreators.length > 0 ? 'md:pl-5' : 'md:col-span-2'}`}>
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
               <TrendingUp className={`w-4 h-4 ${accent.text}`} />
@@ -1405,7 +1409,7 @@ function AdvancedCollectionLedger({
   }, [scope, ledger.avgPricePerMin, ledger.avgPricePerPage, ledger.avgPricePerHour]);
 
   return (
-    <section className="rounded-[22px] bg-surface border border-white/[0.06] p-4 space-y-3.5">
+    <section className="py-5 space-y-3.5">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
           <Archive className="w-4 h-4 text-brand shrink-0" />
@@ -1470,7 +1474,7 @@ function AdvancedCollectionLedger({
 
       {/* Compact Summary Strip */}
       {(ledger.ownedCount > 0 || ledger.wishlistCount > 0) && (
-        <div className="rounded-2xl bg-background/55 border border-white/[0.05] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
+        <div className="border-y border-white/[0.06] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
           <div className="py-2.5 px-2">
             <p className="text-[10px] font-semibold uppercase tracking-wider text-ink-faint">
               Owned
@@ -1503,7 +1507,7 @@ function AdvancedCollectionLedger({
 
       {/* Inline Collection Editor (Title Picker + Full Spreadsheet Fields) */}
       {(pickerOpen || activeTarget) && onSaveCollectionDetails && (
-        <div className="rounded-2xl bg-background/65 border border-white/10 p-3.5 space-y-3">
+        <div className="py-3.5 border-y border-white/[0.08] space-y-3">
           {pickerOpen && selectableTargets.length > 0 && (
             <div>
               <label className="block text-[11px] font-semibold text-ink-dim mb-1">
@@ -1713,7 +1717,7 @@ function AdvancedCollectionLedger({
             <button
               type="button"
               onClick={() => setShowAll((v) => !v)}
-              className="w-full py-2 rounded-xl bg-background/60 hover:bg-background border border-white/[0.06] text-xs font-semibold text-ink-dim hover:text-ink transition-colors"
+              className="w-full py-2.5 border-t border-white/[0.06] text-xs font-semibold text-ink-dim hover:text-ink transition-colors"
             >
               {showAll ? 'Show less' : `Show all ${filteredList.length} items`}
             </button>

@@ -62,7 +62,7 @@ export function PersonalNotesSection({
   };
 
   return (
-    <div className="space-y-5 pt-5 border-t border-white/[0.08]">
+    <section className="py-5 border-t border-white/[0.08] space-y-5">
       <div>
         <div className="flex items-center justify-between mb-2.5">
           <h3 className="font-semibold text-[15px] text-ink">Your mood</h3>
@@ -103,7 +103,7 @@ export function PersonalNotesSection({
           </div>
         </div>
 
-        <form onSubmit={handleSaveNote} className="rounded-2xl bg-surface border border-white/8 p-3.5 space-y-2.5 mb-4">
+        <form onSubmit={handleSaveNote} className="py-3 border-y border-white/[0.08] space-y-2.5 mb-4">
           <textarea
             rows={2}
             placeholder={`Log a private thought on ${mediaTitle}…`}
@@ -131,11 +131,11 @@ export function PersonalNotesSection({
         </form>
 
         {entries.length > 0 && (
-          <div className="space-y-2.5">
+          <div className="divide-y divide-white/[0.06]">
             {entries.map((entry) => (
               <div
                 key={entry.id}
-                className="rounded-2xl bg-surface border border-white/[0.05] p-3.5 flex items-start justify-between gap-3"
+                className="py-3 flex items-start justify-between gap-3"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2 mb-1">
@@ -163,6 +163,6 @@ export function PersonalNotesSection({
           </div>
         )}
       </div>
-    </div>
+    </section>
   );
 }

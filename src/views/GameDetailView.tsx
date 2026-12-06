@@ -897,8 +897,8 @@ export function GameDetailView({ gameId }: { gameId: string }) {
             </>
           ) : (
             <>
-              {/* Advanced Card 1: Play Log, Completion, Platform & Finished Date */}
-              <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 space-y-4 mb-5">
+              {/* Advanced Section 1: Play Log, Completion, Platform & Finished Date */}
+              <section className="pt-2 pb-5 space-y-4">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
@@ -929,7 +929,7 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                   </div>
                 </div>
 
-                <div className="rounded-2xl bg-background/50 border border-white/[0.05] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
+                <div className="py-2.5 border-y border-white/[0.06] grid grid-cols-3 divide-x divide-white/[0.06] text-center">
                   <div className="py-3 px-2">
                     <p className="text-[10.5px] text-ink-faint uppercase tracking-wider font-semibold">
                       Hours
@@ -1045,8 +1045,8 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                 />
               </section>
 
-              {/* Story Chapter Tracker (Advanced Card 2) */}
-              <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 mb-5">
+              {/* Story Chapter Tracker (Advanced Section 2) */}
+              <section className="py-5 border-t border-white/[0.08]">
                 <div className="flex items-center justify-between gap-2 flex-wrap mb-2">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="text-sm font-semibold text-ink">Story chapter progress</span>
@@ -1266,8 +1266,8 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                 )}
               </section>
 
-              {/* Info & Star Rating (Advanced Card 3) */}
-              <section className="rounded-[24px] bg-surface border border-white/[0.07] p-4 sm:p-5 space-y-3.5 mb-5">
+              {/* Info & Star Rating (Advanced Section 3) */}
+              <section className="py-5 border-t border-white/[0.08] space-y-3.5">
                 <div className="flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <h2 className="font-semibold text-[16px] text-ink">Game info</h2>
