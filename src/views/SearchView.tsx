@@ -48,17 +48,15 @@ import {
 import { cleanDisplayGenres } from '../utils/stats';
 
 type MediaDiscoverScope = 'all' | 'watch' | 'read' | 'play';
-type EntityDiscoverScope = 'characters' | 'cast' | 'creators';
+type EntityDiscoverScope = 'cast' | 'creators';
 type DiscoverScope = MediaDiscoverScope | EntityDiscoverScope;
 
 function isEntityScope(s: DiscoverScope): s is EntityDiscoverScope {
-  return s === 'characters' || s === 'cast' || s === 'creators';
+  return s === 'cast' || s === 'creators';
 }
 
 function entityKindForScope(s: EntityDiscoverScope): EntityKind {
-  if (s === 'characters') return 'character';
-  if (s === 'cast') return 'cast';
-  return 'creator';
+  return s === 'cast' ? 'cast' : 'creator';
 }
 
 function entityInitials(name: string): string {
@@ -77,7 +75,6 @@ function isEntityLogo(entity: EntityRef, avatarUrl?: string): boolean {
 }
 
 const ENTITY_QUICK_CHIPS: Record<EntityDiscoverScope, string[]> = {
-  characters: ['Ryu', 'Spock', 'Green Lantern', 'Son Goku', 'Batman'],
   cast: ['Christian Bale', 'Ryan Gosling', 'Michelle Yeoh', 'Ethan Peck'],
   creators: ['Christopher Nolan', 'Geoff Johns', 'FromSoftware', 'Matt Haig'],
 };
@@ -113,12 +110,6 @@ const DISCOVER_PILLS: DomainPillConfig[] = [
     label: 'Play',
     activeClass: 'bg-play border-play text-[#161124]',
     idleClass: 'bg-play/10 border-play/30 text-play hover:bg-play/18',
-  },
-  {
-    id: 'characters',
-    label: 'Characters',
-    activeClass: 'bg-brand border-brand text-brand-ink',
-    idleClass: 'bg-brand/10 border-brand/30 text-brand hover:bg-brand/18',
   },
   {
     id: 'cast',
@@ -1032,13 +1023,11 @@ export function SearchView({
   };
 
   const searchPlaceholder =
-    scope === 'characters'
-      ? 'Search characters (Ryu, Spock, Batman)…'
-      : scope === 'cast'
-        ? 'Search actors & cast (Christian Bale, Ryan Gosling)…'
-        : scope === 'creators'
-          ? 'Search directors, authors, studios…'
-          : 'Search titles, characters, cast, creators, or ISBN…';
+    scope === 'cast'
+      ? 'Search actors & cast (Christian Bale, Ryan Gosling)…'
+      : scope === 'creators'
+        ? 'Search directors, authors, studios…'
+        : 'Search titles, cast, creators, or ISBN…';
 
   const savedCollectionList = expandedCollection
     ? state.lists.find((l) => l.name.toLowerCase() === expandedCollection.title.toLowerCase())
@@ -1157,12 +1146,7 @@ export function SearchView({
           <div className="space-y-4 animate-fade-in">
             <div className="flex items-center justify-between">
               <h2 className="font-display font-bold text-lg text-ink">
-                {scope === 'characters'
-                  ? 'Characters'
-                  : scope === 'cast'
-                    ? 'Cast'
-                    : 'Creators'}{' '}
-                ({entityResults.length})
+                {scope === 'cast' ? 'Cast' : 'Creators'} ({entityResults.length})
               </h2>
               {loadingEntities && (
                 <span className="text-xs text-ink-dim">Searching entities…</span>
@@ -1172,14 +1156,9 @@ export function SearchView({
             {entityResults.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {entityResults.map((ent) => {
-                  const avatar = ent.avatarUrl || ent.fallbackAvatarUrl;
+                  const avatar = ent.avatarUrl;
                   const isLogo = isEntityLogo(ent, avatar);
-                  const kindBadge =
-                    ent.kind === 'character'
-                      ? 'Character'
-                      : ent.kind === 'cast'
-                        ? 'Cast'
-                        : 'Creator';
+                  const kindBadge = ent.kind === 'cast' ? 'Cast' : 'Creator';
                   return (
                     <div
                       key={ent.canonicalId}
@@ -1260,10 +1239,10 @@ export function SearchView({
         ) : (
         <div className="space-y-6 animate-fade-in">
           {scope === 'all' && (entityResults.length > 0 || loadingEntities) && (
-            <section aria-label="Characters, Cast and Creators">
+            <section aria-label="Cast and Creators">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="font-display font-bold text-lg text-ink">
-                  Characters, Cast &amp; Creators ({entityResults.length})
+                  Cast &amp; Creators ({entityResults.length})
                 </h2>
                 {loadingEntities && (
                   <span className="text-xs text-ink-dim">Searching people…</span>
@@ -1272,14 +1251,9 @@ export function SearchView({
               {entityResults.length > 0 && (
                 <div className="flex items-start gap-3 overflow-x-auto no-scrollbar -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 pb-1">
                   {entityResults.map((ent) => {
-                    const avatar = ent.avatarUrl || ent.fallbackAvatarUrl;
+                    const avatar = ent.avatarUrl;
                     const isLogo = isEntityLogo(ent, avatar);
-                    const kindLabel =
-                      ent.kind === 'character'
-                        ? 'Character'
-                        : ent.kind === 'cast'
-                          ? 'Cast'
-                          : 'Creator';
+                    const kindLabel = ent.kind === 'cast' ? 'Cast' : 'Creator';
                     return (
                       <button
                         key={ent.canonicalId}
@@ -1671,17 +1645,13 @@ export function SearchView({
 
           <section className="space-y-3">
             <h2 className="font-display font-bold text-[18px] sm:text-[19px] text-ink">
-              {scope === 'characters'
-                ? 'Iconic Characters'
-                : scope === 'cast'
-                  ? 'Cast in Your Library'
-                  : 'Creators & Studios'}
+              {scope === 'cast' ? 'Cast in Your Library' : 'Creators & Studios'}
             </h2>
             {browseEntities.length > 0 ? (
               <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3 sm:gap-4 items-start">
                 {browseEntities.map((ent) => {
                   const primaryAvatar = ent.avatarUrl || browseAvatars[ent.canonicalId];
-                  const avatar = primaryAvatar || ent.fallbackAvatarUrl;
+                  const avatar = primaryAvatar;
                   const isLogo = isEntityLogo(ent, avatar);
                   return (
                     <button

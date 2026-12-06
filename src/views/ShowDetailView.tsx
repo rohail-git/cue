@@ -34,10 +34,7 @@ import { FixMediaInfoModal } from '../components/FixMediaInfoModal';
 import { MediaImage } from '../components/MediaImage';
 import { PersonalNotesSection } from '../components/PersonalNotesSection';
 import { HeroRatingCard, RatingControl, SuggestedRatingBanner } from '../components/RatingControl';
-import {
-  fetchAniListMediaCredits,
-  fetchTvMazeCharacterPortraits,
-} from '../services/entityApi';
+import { fetchAniListMediaCredits } from '../services/entityApi';
 import {
   fetchAnimeEpisodeDetails,
   hydrateImportedShowStub,
@@ -49,8 +46,6 @@ import { getMediaCollectionBadge } from '../utils/collection';
 import {
   createEntityRef,
   isNonActingCreditRole,
-  normalizeEntityName,
-  splitCharacterNames,
 } from '../utils/entities';
 import {
   formatRating,
@@ -295,16 +290,12 @@ export function ShowDetailView({ showId }: { showId: string }) {
   }, [show, progress]);
 
   const [aniCredits, setAniCredits] = useState<{
-    characters: EntityRef[];
     creators: EntityRef[];
-  }>({ characters: [], creators: [] });
-  const [tvCharPortraits, setTvCharPortraits] = useState<
-    Array<{ characterName: string; actorName: string; avatarUrl: string }>
-  >([]);
+  }>({ creators: [] });
 
   useEffect(() => {
     if (!show || show.mediaType !== 'anime') {
-      setAniCredits({ characters: [], creators: [] });
+      setAniCredits({ creators: [] });
       return;
     }
     let cancelled = false;
@@ -316,65 +307,14 @@ export function ShowDetailView({ showId }: { showId: string }) {
     };
   }, [show?.id, show?.mediaType, show?.title]);
 
-  useEffect(() => {
-    if (!show || show.mediaType === 'anime') {
-      setTvCharPortraits([]);
-      return;
-    }
-    let cancelled = false;
-    fetchTvMazeCharacterPortraits(show.title, show.tvmazeId).then((res) => {
-      if (!cancelled) setTvCharPortraits(res);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [show?.id, show?.mediaType, show?.title, show?.tvmazeId]);
-
-  const { entityCharacters, entityCast, entityCreators } = useMemo(() => {
+  const { entityCast, entityCreators } = useMemo(() => {
     if (!show) {
       return {
-        entityCharacters: [] as EntityRef[],
         entityCast: [] as EntityRef[],
         entityCreators: [] as EntityRef[],
       };
     }
     const actingCast = show.cast.filter((c) => !isNonActingCreditRole(c.character));
-    const findTvMazePortrait = (charName: string, actorName: string): string | undefined => {
-      if (tvCharPortraits.length === 0) return undefined;
-      const cNorm = normalizeEntityName(charName);
-      const aNorm = normalizeEntityName(actorName);
-      const byChar = tvCharPortraits.find((tv) => {
-        const tvNorm = normalizeEntityName(tv.characterName);
-        return (
-          tvNorm === cNorm ||
-          (cNorm.length >= 4 && tvNorm.includes(cNorm)) ||
-          (tvNorm.length >= 4 && cNorm.includes(tvNorm))
-        );
-      });
-      if (byChar) return byChar.avatarUrl;
-      const byActor = aNorm
-        ? tvCharPortraits.find((tv) => normalizeEntityName(tv.actorName) === aNorm)
-        : undefined;
-      return byActor?.avatarUrl;
-    };
-
-    const characters: EntityRef[] =
-      show.mediaType === 'anime' && aniCredits.characters.length > 0
-        ? aniCredits.characters
-        : actingCast.flatMap((c) =>
-            splitCharacterNames(c.character).map((charName) => {
-              const tvCharImg = findTvMazePortrait(charName, c.actor);
-              return createEntityRef({
-                kind: 'character',
-                name: charName,
-                role: c.actor,
-                ...(tvCharImg ? { avatarUrl: tvCharImg } : {}),
-                ...(c.avatarUrl ? { fallbackAvatarUrl: c.avatarUrl } : {}),
-                domainHint: 'watch',
-                sourceContextTitle: show.title,
-              });
-            })
-          );
     const cast: EntityRef[] = actingCast.slice(0, 8).map((c) => {
       const parsedId = Number(c.id);
       const tmdbPersonId =
@@ -404,8 +344,8 @@ export function ShowDetailView({ showId }: { showId: string }) {
       ),
       ...aniCredits.creators,
     ];
-    return { entityCharacters: characters, entityCast: cast, entityCreators: creators };
-  }, [show, aniCredits, tvCharPortraits]);
+    return { entityCast: cast, entityCreators: creators };
+  }, [show, aniCredits]);
 
   if (!show || !stats) {
     return (
@@ -1271,13 +1211,10 @@ export function ShowDetailView({ showId }: { showId: string }) {
                 })}
               </section>
 
-              {/* Simple Characters -> Cast -> Creators */}
-              {(entityCharacters.length > 0 ||
-                entityCast.length > 0 ||
-                entityCreators.length > 0) && (
+              {/* Simple Cast -> Creators */}
+              {(entityCast.length > 0 || entityCreators.length > 0) && (
                 <section className="pt-2 pb-2">
                   <EntityCreditsSection
-                    characters={entityCharacters}
                     cast={entityCast}
                     creators={entityCreators}
                   />
@@ -1426,12 +1363,9 @@ export function ShowDetailView({ showId }: { showId: string }) {
                   </div>
                 )}
 
-                {(entityCharacters.length > 0 ||
-                  entityCast.length > 0 ||
-                  entityCreators.length > 0) && (
+                {(entityCast.length > 0 || entityCreators.length > 0) && (
                   <div className="pt-2 border-t border-white/[0.06]">
                     <EntityCreditsSection
-                      characters={entityCharacters}
                       cast={entityCast}
                       creators={entityCreators}
                     />

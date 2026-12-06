@@ -24,7 +24,6 @@ import type { EntityRef, MediaDomain } from '../types';
 import { findAnyStoredIdForLiveResult } from '../utils/libraryIdentity';
 
 function formatKindBadge(kind: EntityRef['kind']): string {
-  if (kind === 'character') return 'Character';
   if (kind === 'cast') return 'Cast';
   return 'Creator';
 }
@@ -192,7 +191,7 @@ export function EntityDetailView({ entity }: { entity: EntityRef }) {
     }
   };
 
-  const displayAvatar = profile?.avatarUrl || entity.avatarUrl || entity.fallbackAvatarUrl;
+  const displayAvatar = profile?.avatarUrl || entity.avatarUrl;
   const displaySubtitle = profile?.subtitle || entity.role;
   const isLogoHeader = Boolean(
     displayAvatar &&
@@ -329,7 +328,7 @@ export function EntityDetailView({ entity }: { entity: EntityRef }) {
               <p className="text-xs text-ink-dim">
                 {libraryOnly
                   ? 'No works for this filter are in your Cue library yet.'
-                  : 'Try another cast member, character, or creator.'}
+                  : 'Try another cast member or creator.'}
               </p>
             </div>
           ) : (

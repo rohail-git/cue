@@ -35,15 +35,12 @@ import { GameChapterSuggestSheet } from '../components/GameChapterSuggestSheet';
 import { MediaImage } from '../components/MediaImage';
 import { PersonalNotesSection } from '../components/PersonalNotesSection';
 import { HeroRatingCard, RatingControl, SuggestedRatingBanner } from '../components/RatingControl';
-import { fetchIgdbGameCharacters } from '../services/entityApi';
 import { enrichGameStub, fetchGameChapterInfo } from '../services/mediaApi';
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
 import type { DetailCardMode, EntityRef, GameChapterUnit, GamePlatform } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
 import {
   createEntityRef,
-  dedupeEntityRefs,
-  getCuratedFranchiseCharacters,
   splitCreatorNames,
 } from '../utils/entities';
 import { getOfficialGameChapter, lookupKnownGameChapters } from '../utils/gameChapters';
@@ -144,28 +141,6 @@ export function GameDetailView({ gameId }: { gameId: string }) {
 
   const game = state.games[gameId];
   const progress = state.gameProgress[gameId];
-
-  const [igdbCharacters, setIgdbCharacters] = useState<EntityRef[]>([]);
-
-  useEffect(() => {
-    if (!game?.igdbId) {
-      setIgdbCharacters([]);
-      return;
-    }
-    let cancelled = false;
-    fetchIgdbGameCharacters(game.igdbId).then((chars) => {
-      if (!cancelled) setIgdbCharacters(chars);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [game?.id, game?.igdbId]);
-
-  const entityCharacters = useMemo<EntityRef[]>(() => {
-    if (!game) return [];
-    const curated = getCuratedFranchiseCharacters(game.title, game.franchise);
-    return dedupeEntityRefs([...curated, ...igdbCharacters], 6);
-  }, [game, igdbCharacters]);
 
   const entityCreators = useMemo<EntityRef[]>(() => {
     if (!game) return [];
@@ -939,12 +914,9 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                 </section>
               )}
 
-              {(entityCharacters.length > 0 || entityCreators.length > 0) && (
+              {entityCreators.length > 0 && (
                 <section className="pt-2 pb-2">
-                  <EntityCreditsSection
-                    characters={entityCharacters}
-                    creators={entityCreators}
-                  />
+                  <EntityCreditsSection creators={entityCreators} />
                 </section>
               )}
             </>
@@ -1375,12 +1347,9 @@ export function GameDetailView({ gameId }: { gameId: string }) {
                   </div>
                 )}
 
-                {(entityCharacters.length > 0 || entityCreators.length > 0) && (
+                {entityCreators.length > 0 && (
                   <div className="pt-2 border-t border-white/[0.06]">
-                    <EntityCreditsSection
-                      characters={entityCharacters}
-                      creators={entityCreators}
-                    />
+                    <EntityCreditsSection creators={entityCreators} />
                   </div>
                 )}
               </section>

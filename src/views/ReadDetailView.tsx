@@ -163,9 +163,8 @@ export function ReadDetailView({ readId }: { readId: string }) {
   const [hydratingImportStub, setHydratingImportStub] = useState(false);
   const [fixModalOpen, setFixModalOpen] = useState(false);
   const [remoteCredits, setRemoteCredits] = useState<{
-    characters: EntityRef[];
     creators: EntityRef[];
-  }>({ characters: [], creators: [] });
+  }>({ creators: [] });
   const [detailMode, setDetailMode] = useState<DetailCardMode>(
     () => sessionDetailModeByReadId.get(readId) || state.settings.detailMode || 'simple'
   );
@@ -555,7 +554,7 @@ export function ReadDetailView({ readId }: { readId: string }) {
 
   useEffect(() => {
     if (!item) {
-      setRemoteCredits({ characters: [], creators: [] });
+      setRemoteCredits({ creators: [] });
       return;
     }
     let cancelled = false;
@@ -572,10 +571,10 @@ export function ReadDetailView({ readId }: { readId: string }) {
           if (!cancelled) setRemoteCredits(res);
         });
       } else {
-        setRemoteCredits({ characters: [], creators: [] });
+        setRemoteCredits({ creators: [] });
       }
     } else {
-      setRemoteCredits({ characters: [], creators: [] });
+      setRemoteCredits({ creators: [] });
     }
     return () => {
       cancelled = true;
@@ -589,9 +588,9 @@ export function ReadDetailView({ readId }: { readId: string }) {
     item?.issueDetails?.[1]?.pageTitle,
   ]);
 
-  const { entityCharacters, entityCreators } = useMemo(() => {
+  const { entityCreators } = useMemo(() => {
     if (!item) {
-      return { entityCharacters: [] as EntityRef[], entityCreators: [] as EntityRef[] };
+      return { entityCreators: [] as EntityRef[] };
     }
     const baseRole =
       item.format === 'novel' ? 'Author' : item.format === 'manga' ? 'Mangaka' : 'Creator';
@@ -635,7 +634,6 @@ export function ReadDetailView({ readId }: { readId: string }) {
       }
     }
     return {
-      entityCharacters: dedupeEntityRefs(remoteCredits.characters, 6),
       entityCreators: dedupeEntityRefs([...topCreators, ...remoteCredits.creators, ...issueCreators], 6),
     };
   }, [item, remoteCredits]);
@@ -1747,12 +1745,9 @@ export function ReadDetailView({ readId }: { readId: string }) {
                 })()}
               </section>
 
-              {(entityCharacters.length > 0 || entityCreators.length > 0) && (
+              {entityCreators.length > 0 && (
                 <section className="pt-2 pb-2">
-                  <EntityCreditsSection
-                    characters={entityCharacters}
-                    creators={entityCreators}
-                  />
+                  <EntityCreditsSection creators={entityCreators} />
                 </section>
               )}
             </>
@@ -2372,12 +2367,9 @@ export function ReadDetailView({ readId }: { readId: string }) {
                 </div>
               </div>
 
-              {(entityCharacters.length > 0 || entityCreators.length > 0) && (
+              {entityCreators.length > 0 && (
                 <div className="pt-2 border-t border-white/[0.06]">
-                  <EntityCreditsSection
-                    characters={entityCharacters}
-                    creators={entityCreators}
-                  />
+                  <EntityCreditsSection creators={entityCreators} />
                 </div>
               )}
             </section>

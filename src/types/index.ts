@@ -89,16 +89,14 @@ export type GameWatchStatus = 'playing' | 'backlog' | 'completed' | 'dropped';
 
 export type PersonalMood = 'loved' | 'mindblown' | 'emotional' | 'funny' | 'intense' | 'cozy';
 
-export type EntityKind = 'character' | 'cast' | 'creator';
+export type EntityKind = 'cast' | 'creator';
 
 export interface EntityRef {
   canonicalId: string;
   kind: EntityKind;
   name: string;
-  portraitQuery?: string;
   role?: string;
   avatarUrl?: string;
-  fallbackAvatarUrl?: string;
   domainHint?: MediaDomain;
   sourceContextTitle?: string;
   tmdbPersonId?: number;

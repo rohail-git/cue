@@ -34,7 +34,6 @@ import { evaluateMovieCollectionProgress, findMovieCollection } from '../utils/c
 import {
   createEntityRef,
   isNonActingCreditRole,
-  splitCharacterNames,
   splitCreatorNames,
 } from '../utils/entities';
 import { formatRating } from '../utils/ratings';
@@ -144,27 +143,14 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
     setDetailMode(nextMode);
   };
 
-  const { entityCharacters, entityCast, entityCreators } = useMemo(() => {
+  const { entityCast, entityCreators } = useMemo(() => {
     if (!movie) {
       return {
-        entityCharacters: [] as EntityRef[],
         entityCast: [] as EntityRef[],
         entityCreators: [] as EntityRef[],
       };
     }
     const actingCast = movie.cast.filter((c) => !isNonActingCreditRole(c.character));
-    const characters: EntityRef[] = actingCast.flatMap((c) =>
-      splitCharacterNames(c.character).map((charName) =>
-        createEntityRef({
-          kind: 'character',
-          name: charName,
-          role: c.actor,
-          ...(c.avatarUrl ? { fallbackAvatarUrl: c.avatarUrl } : {}),
-          domainHint: 'watch',
-          sourceContextTitle: movie.title,
-        })
-      )
-    );
     const cast: EntityRef[] = actingCast.slice(0, 8).map((c) => {
       const parsedId = Number(c.id);
       const tmdbPersonId =
@@ -189,7 +175,7 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
         tmdbPersonId: idx === 0 ? movie.directorTmdbId : undefined,
       })
     );
-    return { entityCharacters: characters, entityCast: cast, entityCreators: creators };
+    return { entityCast: cast, entityCreators: creators };
   }, [movie]);
 
   if (!movie) {
@@ -424,12 +410,9 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
                 />
               </section>
 
-              {(entityCharacters.length > 0 ||
-                entityCast.length > 0 ||
-                entityCreators.length > 0) && (
+              {(entityCast.length > 0 || entityCreators.length > 0) && (
                 <section className="pt-2 pb-2">
                   <EntityCreditsSection
-                    characters={entityCharacters}
                     cast={entityCast}
                     creators={entityCreators}
                   />
@@ -657,12 +640,9 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
                   </div>
                 )}
 
-                {(entityCharacters.length > 0 ||
-                  entityCast.length > 0 ||
-                  entityCreators.length > 0) && (
+                {(entityCast.length > 0 || entityCreators.length > 0) && (
                   <div className="pt-2 border-t border-white/[0.06]">
                     <EntityCreditsSection
-                      characters={entityCharacters}
                       cast={entityCast}
                       creators={entityCreators}
                     />

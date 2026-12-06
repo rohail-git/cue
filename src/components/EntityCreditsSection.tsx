@@ -1,4 +1,4 @@
-import { Clapperboard, PenTool, Sparkles, type LucideIcon } from 'lucide-react';
+import { Clapperboard, PenTool, type LucideIcon } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { resolveEntityPortraits } from '../services/entityApi';
 import { useCueStore } from '../store/useCueStore';
@@ -7,7 +7,6 @@ import { dedupeEntityRefs } from '../utils/entities';
 import { MediaImage } from './MediaImage';
 
 interface EntityCreditsSectionProps {
-  characters?: EntityRef[];
   cast?: EntityRef[];
   creators?: EntityRef[];
   frameless?: boolean;
@@ -29,20 +28,18 @@ function isStudioLogoCard(entity: EntityRef, avatarUrl: string): boolean {
 }
 
 export function EntityCreditsSection({
-  characters = [],
   cast = [],
   creators = [],
 }: EntityCreditsSectionProps) {
   const { pushRoute } = useCueStore();
   const [resolvedAvatars, setResolvedAvatars] = useState<Record<string, string>>({});
 
-  const dedupedCharacters = useMemo(() => dedupeEntityRefs(characters, 6), [characters]);
   const dedupedCast = useMemo(() => dedupeEntityRefs(cast, 8), [cast]);
   const dedupedCreators = useMemo(() => dedupeEntityRefs(creators, 6), [creators]);
 
   const allVisible = useMemo(
-    () => [...dedupedCharacters, ...dedupedCast, ...dedupedCreators],
-    [dedupedCharacters, dedupedCast, dedupedCreators]
+    () => [...dedupedCast, ...dedupedCreators],
+    [dedupedCast, dedupedCreators]
   );
 
   const missingKey = useMemo(
@@ -113,15 +110,14 @@ export function EntityCreditsSection({
 
         <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
           {items.map((item) => {
-            const resolvedPrimary = item.avatarUrl || resolvedAvatars[item.canonicalId];
-            const avatar = resolvedPrimary || item.fallbackAvatarUrl;
+            const avatar = item.avatarUrl || resolvedAvatars[item.canonicalId];
             const isLogo = avatar ? isStudioLogoCard(item, avatar) : false;
 
             return (
               <button
                 key={item.canonicalId}
                 type="button"
-                onClick={() => openEntity(item, resolvedPrimary)}
+                onClick={() => openEntity(item, avatar)}
                 className="w-[88px] sm:w-[96px] shrink-0 text-left group"
               >
                 <div
@@ -165,7 +161,6 @@ export function EntityCreditsSection({
 
   return (
     <div className="divide-y divide-white/[0.06]">
-      {renderSection('Characters', Sparkles, dedupedCharacters)}
       {renderSection('Cast', Clapperboard, dedupedCast)}
       {renderSection('Creators', PenTool, dedupedCreators)}
     </div>
