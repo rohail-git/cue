@@ -464,6 +464,60 @@ export async function handleTmdbProxyRequest(
     };
   }
 
+  if (action === 'search-person') {
+    const qName = (params.get('q') || '').trim();
+    if (qName.length < 2) {
+      return {
+        status: 200,
+        body: { configured: true, items: [] },
+        cacheControl: 'no-store',
+      };
+    }
+    const sr = await tmdbFetchJson('/search/person', credential, {
+      query: qName,
+      include_adult: 'false',
+      language: 'en-US',
+    });
+    const rawList = Array.isArray(sr.data?.results)
+      ? (sr.data?.results as Array<Record<string, unknown>>)
+      : [];
+    const items = rawList
+      .filter((r) => typeof r.id === 'number' && typeof r.name === 'string' && String(r.name).trim())
+      .map((r) => {
+        const name = String(r.name).trim();
+        const dept = String(r.known_for_department || 'Acting').trim();
+        const isActing = dept.toLowerCase() === 'acting';
+        const profilePath = typeof r.profile_path === 'string' ? r.profile_path : '';
+        const knownForRaw = Array.isArray(r.known_for)
+          ? (r.known_for as Array<Record<string, unknown>>)
+          : [];
+        const knownFor = knownForRaw
+          .map((k) => String(k.title || k.name || '').trim())
+          .filter(Boolean)
+          .slice(0, 3);
+        const pop = typeof r.popularity === 'number' ? r.popularity : 0;
+        const exactMatch = name.toLowerCase() === qName.toLowerCase() ? 1 : 0;
+        return {
+          id: Number(r.id),
+          name,
+          department: dept,
+          kind: (isActing ? 'cast' : 'creator') as 'cast' | 'creator',
+          avatarUrl: profilePath ? `https://image.tmdb.org/t/p/w185${profilePath}` : '',
+          knownFor,
+          _score: exactMatch * 10000 + pop,
+        };
+      })
+      .sort((a, b) => b._score - a._score)
+      .slice(0, 10)
+      .map(({ _score: _, ...rest }) => rest);
+
+    return {
+      status: 200,
+      body: { configured: true, items },
+      cacheControl: 'public, s-maxage=1800, stale-while-revalidate=21600',
+    };
+  }
+
   if (action === 'person') {
     let personId = Number(params.get('id') || '0');
     const qName = (params.get('q') || '').trim();

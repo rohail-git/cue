@@ -17,6 +17,7 @@ import {
 import { IsbnScannerModal } from '../components/IsbnScannerModal';
 import { MediaImage } from '../components/MediaImage';
 import { getDiscoverCollections, type DiscoverCollection } from '../data/discoverCollections';
+import { resolveEntityPortraits, searchLiveEntities } from '../services/entityApi';
 import {
   canonicalReadWorkKey,
   extractIsbnFromInput,
@@ -34,7 +35,9 @@ import {
   type SearchMediaFilter,
 } from '../services/mediaApi';
 import { useCueStore } from '../store/useCueStore';
+import type { EntityKind, EntityRef } from '../types';
 import { resolveComicEditionCover } from '../utils/editions';
+import { getBrowseEntitiesForScope } from '../utils/entities';
 import {
   collectReadItemIsbns,
   findAnyStoredIdForLiveResult,
@@ -44,7 +47,40 @@ import {
 } from '../utils/libraryIdentity';
 import { cleanDisplayGenres } from '../utils/stats';
 
-type DiscoverScope = 'all' | 'watch' | 'read' | 'play';
+type MediaDiscoverScope = 'all' | 'watch' | 'read' | 'play';
+type EntityDiscoverScope = 'characters' | 'cast' | 'creators';
+type DiscoverScope = MediaDiscoverScope | EntityDiscoverScope;
+
+function isEntityScope(s: DiscoverScope): s is EntityDiscoverScope {
+  return s === 'characters' || s === 'cast' || s === 'creators';
+}
+
+function entityKindForScope(s: EntityDiscoverScope): EntityKind {
+  if (s === 'characters') return 'character';
+  if (s === 'cast') return 'cast';
+  return 'creator';
+}
+
+function entityInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function isEntityLogo(entity: EntityRef, avatarUrl?: string): boolean {
+  if (avatarUrl && /igdb\.com\/.*\/t_logo_/i.test(avatarUrl)) return true;
+  return (
+    entity.kind === 'creator' &&
+    (entity.domainHint === 'play' || Boolean(entity.igdbCompanyName))
+  );
+}
+
+const ENTITY_QUICK_CHIPS: Record<EntityDiscoverScope, string[]> = {
+  characters: ['Ryu', 'Spock', 'Green Lantern', 'Son Goku', 'Batman'],
+  cast: ['Christian Bale', 'Ryan Gosling', 'Michelle Yeoh', 'Ethan Peck'],
+  creators: ['Christopher Nolan', 'Geoff Johns', 'FromSoftware', 'Matt Haig'],
+};
 
 interface DomainPillConfig {
   id: DiscoverScope;
@@ -78,6 +114,24 @@ const DISCOVER_PILLS: DomainPillConfig[] = [
     activeClass: 'bg-play border-play text-[#161124]',
     idleClass: 'bg-play/10 border-play/30 text-play hover:bg-play/18',
   },
+  {
+    id: 'characters',
+    label: 'Characters',
+    activeClass: 'bg-brand border-brand text-brand-ink',
+    idleClass: 'bg-brand/10 border-brand/30 text-brand hover:bg-brand/18',
+  },
+  {
+    id: 'cast',
+    label: 'Cast',
+    activeClass: 'bg-watch border-watch text-[#0E1A1E]',
+    idleClass: 'bg-white/[0.05] border-white/20 text-ink hover:border-white/40',
+  },
+  {
+    id: 'creators',
+    label: 'Creators',
+    activeClass: 'bg-read border-read text-[#1D160A]',
+    idleClass: 'bg-white/[0.05] border-white/20 text-ink hover:border-white/40',
+  },
 ];
 
 interface SessionSearchSnapshot {
@@ -85,7 +139,9 @@ interface SessionSearchSnapshot {
   scope: DiscoverScope;
   liveResults: LiveSearchResult[];
   lastLiveQueryKey: string;
-  railsByScope: Partial<Record<DiscoverScope, DiscoverRail[]>>;
+  entityResults: EntityRef[];
+  lastEntityQueryKey: string;
+  railsByScope: Partial<Record<MediaDiscoverScope, DiscoverRail[]>>;
   expandedRail: DiscoverRail | null;
   expandedCollection: DiscoverCollection | null;
   scrollY: number;
@@ -96,6 +152,8 @@ const sessionSearchState: SessionSearchSnapshot = {
   scope: 'all',
   liveResults: [],
   lastLiveQueryKey: '',
+  entityResults: [],
+  lastEntityQueryKey: '',
   railsByScope: {},
   expandedRail: null,
   expandedCollection: null,
@@ -149,13 +207,20 @@ export function SearchView({
     () => sessionSearchState.liveResults
   );
   const [loadingLive, setLoadingLive] = useState(false);
+  const [entityResults, setEntityResults] = useState<EntityRef[]>(
+    () => sessionSearchState.entityResults
+  );
+  const [loadingEntities, setLoadingEntities] = useState(false);
+  const [browseAvatars, setBrowseAvatars] = useState<Record<string, string>>({});
   const [hydratingId, setHydratingId] = useState<string | null>(null);
 
-  const [railsByScope, setRailsByScope] = useState<Partial<Record<DiscoverScope, DiscoverRail[]>>>(
+  const [railsByScope, setRailsByScope] = useState<Partial<Record<MediaDiscoverScope, DiscoverRail[]>>>(
     () => sessionSearchState.railsByScope
   );
   const [loadingRails, setLoadingRails] = useState(
-    () => !sessionSearchState.railsByScope[sessionSearchState.scope]
+    () =>
+      !isEntityScope(sessionSearchState.scope) &&
+      !sessionSearchState.railsByScope[sessionSearchState.scope]
   );
   const [expandedRail, setExpandedRail] = useState<DiscoverRail | null>(
     () => (subView === 'rail' ? sessionSearchState.expandedRail : null)
@@ -198,7 +263,10 @@ export function SearchView({
     if (!nextQuery.trim()) {
       sessionSearchState.liveResults = [];
       sessionSearchState.lastLiveQueryKey = '';
+      sessionSearchState.entityResults = [];
+      sessionSearchState.lastEntityQueryKey = '';
       sessionSearchState.scrollY = 0;
+      setEntityResults([]);
     }
     setQuery(nextQuery);
   };
@@ -236,7 +304,7 @@ export function SearchView({
   };
 
   useEffect(() => {
-    if (query.trim().length >= 2) return;
+    if (query.trim().length >= 2 || isEntityScope(scope)) return;
     if (railsByScope[scope]) {
       setLoadingRails(false);
       return;
@@ -279,11 +347,15 @@ export function SearchView({
 
   useEffect(() => {
     const q = query.trim();
-    if (q.length < 2) {
-      sessionSearchState.liveResults = [];
-      sessionSearchState.lastLiveQueryKey = '';
-      setLiveResults([]);
-      setLoadingLive(false);
+    if (q.length < 2 || isEntityScope(scope)) {
+      if (isEntityScope(scope)) {
+        setLoadingLive(false);
+      } else {
+        sessionSearchState.liveResults = [];
+        sessionSearchState.lastLiveQueryKey = '';
+        setLiveResults([]);
+        setLoadingLive(false);
+      }
       return;
     }
 
@@ -319,7 +391,51 @@ export function SearchView({
     };
   }, [query, scope, state.settings.tmdbApiKey]);
 
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2 || (!isEntityScope(scope) && scope !== 'all')) {
+      sessionSearchState.entityResults = [];
+      sessionSearchState.lastEntityQueryKey = '';
+      setEntityResults([]);
+      setLoadingEntities(false);
+      return;
+    }
+
+    const filter: 'all' | EntityKind = isEntityScope(scope) ? entityKindForScope(scope) : 'all';
+    const reqKey = `${filter}::${q.toLowerCase()}`;
+    if (sessionSearchState.lastEntityQueryKey === reqKey) {
+      setLoadingEntities(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingEntities(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await searchLiveEntities(q, filter, state);
+        if (!cancelled) {
+          sessionSearchState.entityResults = res;
+          sessionSearchState.lastEntityQueryKey = reqKey;
+          setEntityResults(res);
+        }
+      } catch {
+        if (!cancelled) {
+          sessionSearchState.entityResults = [];
+          setEntityResults([]);
+        }
+      } finally {
+        if (!cancelled) setLoadingEntities(false);
+      }
+    }, 280);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query, scope, state]);
+
   const localMatches = useMemo(() => {
+    if (isEntityScope(scope)) return [];
     const q = query.trim().toLowerCase();
     if (!q) return [];
     const normQ = normalizeTitleKey(query);
@@ -872,16 +988,65 @@ export function SearchView({
     </button>
   );
 
-  const activeRails = railsByScope[scope] || [];
-  const activeCollections = useMemo(() => getDiscoverCollections(scope), [scope]);
+  const activeRails = isEntityScope(scope) ? [] : railsByScope[scope] || [];
+  const activeCollections = useMemo(
+    () => (isEntityScope(scope) ? [] : getDiscoverCollections(scope)),
+    [scope]
+  );
   const isSearching = query.trim().length >= 2;
+  const browseEntities = useMemo(
+    () =>
+      isEntityScope(scope) && !isSearching
+        ? getBrowseEntitiesForScope(entityKindForScope(scope), state)
+        : [],
+    [scope, isSearching, state]
+  );
+
+  useEffect(() => {
+    if (browseEntities.length === 0) return;
+    const missing = browseEntities.filter((e) => !e.avatarUrl);
+    if (missing.length === 0) return;
+    let cancelled = false;
+    resolveEntityPortraits(missing).then((hits) => {
+      if (cancelled) return;
+      const entries = Object.entries(hits).filter(([, url]) => Boolean(url));
+      if (entries.length === 0) return;
+      setBrowseAvatars((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [browseEntities]);
+
+  const openEntityResult = (entity: EntityRef, resolvedAvatar?: string) => {
+    if (!subView) {
+      sessionSearchState.scrollY = window.scrollY;
+    }
+    pushRoute({
+      view: 'entity-detail',
+      entity:
+        resolvedAvatar && !entity.avatarUrl
+          ? { ...entity, avatarUrl: resolvedAvatar }
+          : entity,
+    });
+  };
+
+  const searchPlaceholder =
+    scope === 'characters'
+      ? 'Search characters (Ryu, Spock, Batman)…'
+      : scope === 'cast'
+        ? 'Search actors & cast (Christian Bale, Ryan Gosling)…'
+        : scope === 'creators'
+          ? 'Search directors, authors, studios…'
+          : 'Search titles, characters, cast, creators, or ISBN…';
+
   const savedCollectionList = expandedCollection
     ? state.lists.find((l) => l.name.toLowerCase() === expandedCollection.title.toLowerCase())
     : undefined;
 
   return (
     <div className="min-h-dvh pb-28 md:pb-14 pt-0 px-4 sm:px-6 lg:px-10 max-w-5xl mx-auto">
-      {/* Sticky Search Bar + 4 Clean Domain Pills */}
+      {/* Sticky Search Bar + Scrollable Domain & Entity Pills */}
       <div className="sticky top-0 z-20 -mx-4 sm:-mx-6 lg:-mx-10 px-4 sm:px-6 lg:px-10 pt-3 md:pt-[76px] pb-3 bg-background border-b border-white/[0.04] mb-4">
         <div className="relative flex items-center">
           <Search className="w-4 h-4 text-ink-dim absolute left-4 pointer-events-none" />
@@ -890,12 +1055,14 @@ export function SearchView({
             inputMode="search"
             value={query}
             onChange={(e) => handleQueryChange(e.target.value)}
-            placeholder="Search titles, games, or ISBN…"
-            aria-label="Search all media"
+            placeholder={searchPlaceholder}
+            aria-label="Search all media and entities"
             className="w-full h-11 rounded-2xl bg-surface border border-white/10 pl-11 pr-24 text-[15px] text-ink placeholder:text-ink-faint outline-none focus:border-brand transition-colors"
           />
           <div className="absolute right-2.5 flex items-center gap-1">
-            {loadingLive && <Loader2 className="w-4 h-4 text-brand animate-spin mr-1" />}
+            {(loadingLive || loadingEntities) && (
+              <Loader2 className="w-4 h-4 text-brand animate-spin mr-1" />
+            )}
             {query && (
               <button
                 type="button"
@@ -919,7 +1086,7 @@ export function SearchView({
         </div>
 
         <div className="flex items-center justify-between gap-2 mt-2.5">
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
             {DISCOVER_PILLS.map((tab) => {
               const active = scope === tab.id;
               return (
@@ -986,7 +1153,177 @@ export function SearchView({
       )}
 
       {isSearching ? (
+        isEntityScope(scope) ? (
+          <div className="space-y-4 animate-fade-in">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display font-bold text-lg text-ink">
+                {scope === 'characters'
+                  ? 'Characters'
+                  : scope === 'cast'
+                    ? 'Cast'
+                    : 'Creators'}{' '}
+                ({entityResults.length})
+              </h2>
+              {loadingEntities && (
+                <span className="text-xs text-ink-dim">Searching entities…</span>
+              )}
+            </div>
+
+            {entityResults.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {entityResults.map((ent) => {
+                  const avatar = ent.avatarUrl || ent.fallbackAvatarUrl;
+                  const isLogo = isEntityLogo(ent, avatar);
+                  const kindBadge =
+                    ent.kind === 'character'
+                      ? 'Character'
+                      : ent.kind === 'cast'
+                        ? 'Cast'
+                        : 'Creator';
+                  return (
+                    <div
+                      key={ent.canonicalId}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openEntityResult(ent)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openEntityResult(ent);
+                        }
+                      }}
+                      className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] overflow-hidden flex items-stretch min-h-[96px] cursor-pointer transition-colors group"
+                    >
+                      <div
+                        className={`w-[70px] min-h-[96px] shrink-0 overflow-hidden self-stretch flex items-center justify-center ${
+                          isLogo ? 'bg-white/[0.04] p-2' : 'bg-surface-raised'
+                        }`}
+                      >
+                        {avatar ? (
+                          <MediaImage
+                            src={avatar}
+                            alt={ent.name}
+                            className={
+                              isLogo
+                                ? 'w-full h-full object-contain'
+                                : 'w-full h-full object-cover object-top'
+                            }
+                          />
+                        ) : (
+                          <span className="text-sm font-bold text-ink-dim">
+                            {entityInitials(ent.name)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0 px-3 py-2.5 flex flex-col justify-center">
+                        <h3 className="text-[15px] font-semibold text-ink group-hover:text-brand leading-[1.28] line-clamp-1 transition-colors">
+                          {ent.name}
+                        </h3>
+                        <div className="flex items-center gap-1.5 mt-1 min-w-0">
+                          <span className="text-[9.5px] font-semibold uppercase tracking-wide px-1.5 py-[2px] rounded shrink-0 leading-none bg-white/[0.08] text-ink-dim">
+                            {kindBadge}
+                          </span>
+                          {ent.domainHint && (
+                            <span
+                              className={`text-[9.5px] font-semibold uppercase tracking-wide px-1.5 py-[2px] rounded shrink-0 leading-none ${
+                                ent.domainHint === 'watch'
+                                  ? 'bg-watch/15 text-watch'
+                                  : ent.domainHint === 'read'
+                                    ? 'bg-read/15 text-read'
+                                    : 'bg-play/15 text-play'
+                              }`}
+                            >
+                              {ent.domainHint}
+                            </span>
+                          )}
+                        </div>
+                        {ent.role && (
+                          <p className="text-xs text-ink-dim truncate mt-1">{ent.role}</p>
+                        )}
+                      </div>
+                      <div className="pr-3.5 shrink-0 flex items-center text-ink-faint group-hover:text-ink transition-colors">
+                        <ChevronRight className="w-4 h-4" />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : !loadingEntities ? (
+              <div className="rounded-2xl bg-surface border border-white/8 p-8 text-center">
+                <p className="font-semibold text-ink">No matches found for &ldquo;{query}&rdquo;</p>
+                <p className="text-xs text-ink-dim mt-1">
+                  Try another name or switch filter pills above.
+                </p>
+              </div>
+            ) : null}
+          </div>
+        ) : (
         <div className="space-y-6 animate-fade-in">
+          {scope === 'all' && (entityResults.length > 0 || loadingEntities) && (
+            <section aria-label="Characters, Cast and Creators">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="font-display font-bold text-lg text-ink">
+                  Characters, Cast &amp; Creators ({entityResults.length})
+                </h2>
+                {loadingEntities && (
+                  <span className="text-xs text-ink-dim">Searching people…</span>
+                )}
+              </div>
+              {entityResults.length > 0 && (
+                <div className="flex items-start gap-3 overflow-x-auto no-scrollbar -mx-4 px-4 sm:-mx-6 sm:px-6 lg:mx-0 lg:px-0 pb-1">
+                  {entityResults.map((ent) => {
+                    const avatar = ent.avatarUrl || ent.fallbackAvatarUrl;
+                    const isLogo = isEntityLogo(ent, avatar);
+                    const kindLabel =
+                      ent.kind === 'character'
+                        ? 'Character'
+                        : ent.kind === 'cast'
+                          ? 'Cast'
+                          : 'Creator';
+                    return (
+                      <button
+                        key={ent.canonicalId}
+                        type="button"
+                        onClick={() => openEntityResult(ent)}
+                        className="w-[92px] sm:w-[104px] shrink-0 text-left group"
+                      >
+                        <div
+                          className={`aspect-[3/4] rounded-xl overflow-hidden border border-white/[0.08] group-hover:border-brand/50 transition-colors flex items-center justify-center ${
+                            isLogo
+                              ? 'bg-white/[0.04] p-3'
+                              : 'bg-gradient-to-br from-white/[0.06] to-white/[0.02]'
+                          }`}
+                        >
+                          {avatar ? (
+                            <MediaImage
+                              src={avatar}
+                              alt={ent.name}
+                              className={
+                                isLogo
+                                  ? 'w-full h-full object-contain'
+                                  : 'w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-300'
+                              }
+                            />
+                          ) : (
+                            <span className="text-sm font-bold text-ink-dim">
+                              {entityInitials(ent.name)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs font-semibold text-ink group-hover:text-brand truncate mt-1.5 transition-colors">
+                          {ent.name}
+                        </p>
+                        <p className="text-[10px] uppercase tracking-wider text-ink-faint truncate">
+                          {kindLabel}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
           {localMatches.length > 0 && (
             <section>
               <h2 className="font-display font-bold text-lg text-ink mb-3">
@@ -1193,7 +1530,11 @@ export function SearchView({
               })}
             </div>
 
-            {!loadingLive && localMatches.length === 0 && dedupedLive.length === 0 && (
+            {!loadingLive &&
+              !loadingEntities &&
+              localMatches.length === 0 &&
+              dedupedLive.length === 0 &&
+              (scope !== 'all' || entityResults.length === 0) && (
               <div className="rounded-2xl bg-surface border border-white/8 p-8 text-center">
                 <p className="font-semibold text-ink">No matches found for "{query}"</p>
                 <p className="text-xs text-ink-dim mt-1">
@@ -1308,6 +1649,88 @@ export function SearchView({
                     </div>
                   </form>
                 )}
+              </div>
+            )}
+          </section>
+        </div>
+        )
+      ) : isEntityScope(scope) ? (
+        <div className="space-y-5 animate-fade-in">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+            {ENTITY_QUICK_CHIPS[scope].map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                onClick={() => handleQueryChange(chip)}
+                className="px-3 py-1 rounded-full bg-surface border border-white/[0.08] hover:border-brand/50 text-xs font-medium text-ink-dim hover:text-ink shrink-0 transition-colors"
+              >
+                {chip}
+              </button>
+            ))}
+          </div>
+
+          <section className="space-y-3">
+            <h2 className="font-display font-bold text-[18px] sm:text-[19px] text-ink">
+              {scope === 'characters'
+                ? 'Iconic Characters'
+                : scope === 'cast'
+                  ? 'Cast in Your Library'
+                  : 'Creators & Studios'}
+            </h2>
+            {browseEntities.length > 0 ? (
+              <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3 sm:gap-4 items-start">
+                {browseEntities.map((ent) => {
+                  const primaryAvatar = ent.avatarUrl || browseAvatars[ent.canonicalId];
+                  const avatar = primaryAvatar || ent.fallbackAvatarUrl;
+                  const isLogo = isEntityLogo(ent, avatar);
+                  return (
+                    <button
+                      key={ent.canonicalId}
+                      type="button"
+                      onClick={() => openEntityResult(ent, primaryAvatar)}
+                      className="min-w-0 text-left group"
+                    >
+                      <div
+                        className={`aspect-[3/4] rounded-[14px] overflow-hidden border border-white/[0.08] group-hover:border-brand/50 transition-colors flex items-center justify-center ${
+                          isLogo
+                            ? 'bg-white/[0.04] p-3'
+                            : 'bg-gradient-to-br from-white/[0.06] to-white/[0.02]'
+                        }`}
+                      >
+                        {avatar ? (
+                          <MediaImage
+                            src={avatar}
+                            alt={ent.name}
+                            className={
+                              isLogo
+                                ? 'w-full h-full object-contain'
+                                : 'w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-300'
+                            }
+                          />
+                        ) : (
+                          <span className="text-sm font-bold text-ink-dim">
+                            {entityInitials(ent.name)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1.5 text-[12.5px] sm:text-[13px] font-semibold text-ink group-hover:text-brand truncate leading-tight transition-colors">
+                        {ent.name}
+                      </p>
+                      {ent.role && (
+                        <p className="text-[10.5px] text-ink-faint truncate">{ent.role}</p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-surface border border-white/8 p-8 text-center">
+                <p className="font-semibold text-ink">
+                  Search any {scope === 'cast' ? 'actor' : 'creator, author, or studio'} above
+                </p>
+                <p className="text-xs text-ink-dim mt-1">
+                  Tap a quick suggestion above or type a name to see all their works.
+                </p>
               </div>
             )}
           </section>

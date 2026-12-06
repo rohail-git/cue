@@ -5,6 +5,7 @@ import {
   dedupeEntityRefs,
   getCanonicalCharacterMeta,
   normalizeEntityName,
+  searchLocalLibraryEntities,
 } from '../utils/entities';
 import { findAnyStoredIdForLiveResult } from '../utils/libraryIdentity';
 import { resolveOpenLibraryCoverFromIsbn, type LiveSearchResult } from './mediaApi';
@@ -1620,4 +1621,317 @@ export async function resolveEntityPortraits(
 
   await Promise.allSettled(awaitedPromises);
   return out;
+}
+
+const ENTITY_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+const entitySearchCache = new Map<string, { ts: number; data: EntityRef[] }>();
+const inflightEntitySearches = new Map<string, Promise<EntityRef[]>>();
+
+/**
+ * Searches Characters, Cast, and Creators across local library items, canonical character aliases,
+ * TMDB people, AniList characters & staff, Open Library authors, and IGDB studios.
+ */
+export async function searchLiveEntities(
+  query: string,
+  filter: 'all' | 'character' | 'cast' | 'creator',
+  state: CueStoreState
+): Promise<EntityRef[]> {
+  const cleanQ = query.trim();
+  if (cleanQ.length < 2) return [];
+
+  const localHits = searchLocalLibraryEntities(cleanQ, filter, state);
+  const cacheKey = `${filter}::${cleanQ.toLowerCase()}`;
+  const cached = entitySearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < ENTITY_SEARCH_CACHE_TTL_MS) {
+    return dedupeEntityRefs(
+      [...localHits, ...cached.data],
+      filter === 'all' ? 8 : 12
+    );
+  }
+
+  const existingInflight = inflightEntitySearches.get(cacheKey);
+  if (existingInflight) {
+    const live = await existingInflight;
+    return dedupeEntityRefs(
+      [...localHits, ...live],
+      filter === 'all' ? 8 : 12
+    );
+  }
+
+  const runSearch = (async (): Promise<EntityRef[]> => {
+    const liveCandidates: EntityRef[] = [];
+    const tasks: Array<Promise<void>> = [];
+
+    // 1. TMDB people (Cast actors + Directors / Writers / Showrunners)
+    if (filter === 'all' || filter === 'cast' || filter === 'creator') {
+      tasks.push(
+        (async () => {
+          try {
+            const res = await fetch(
+              `/api/tmdb?action=search-person&q=${encodeURIComponent(cleanQ)}`,
+              { signal: AbortSignal.timeout(6000) }
+            );
+            if (!res.ok) return;
+            const data = (await res.json()) as {
+              configured?: boolean;
+              items?: Array<{
+                id: number;
+                name: string;
+                department?: string;
+                kind: 'cast' | 'creator';
+                avatarUrl?: string;
+                knownFor?: string[];
+              }>;
+            };
+            for (const p of data.items || []) {
+              if (!p.name) continue;
+              if (filter !== 'all' && p.kind !== filter) continue;
+              const roleLabel = p.kind === 'cast' ? 'Actor' : p.department || 'Creator';
+              const known = (p.knownFor || []).slice(0, 2).join(', ');
+              liveCandidates.push(
+                createEntityRef({
+                  kind: p.kind,
+                  name: p.name,
+                  role: known ? `${roleLabel} · ${known}` : roleLabel,
+                  ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
+                  domainHint: 'watch',
+                  tmdbPersonId: p.id,
+                })
+              );
+            }
+          } catch {
+            // Non-blocking
+          }
+        })()
+      );
+    }
+
+    // 2. AniList Characters
+    if (filter === 'all' || filter === 'character') {
+      tasks.push(
+        (async () => {
+          try {
+            const gql = `query ($search: String) {
+              Page(perPage: 6) {
+                characters(search: $search, sort: FAVOURITES_DESC) {
+                  id
+                  name { full }
+                  image { large medium }
+                  media(perPage: 1, sort: POPULARITY_DESC) {
+                    nodes { title { english romaji } }
+                  }
+                }
+              }
+            }`;
+            const res = await fetch(ANILIST_GRAPHQL_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ query: gql, variables: { search: cleanQ } }),
+              signal: AbortSignal.timeout(5500),
+            });
+            if (!res.ok) return;
+            const json = (await res.json()) as {
+              data?: {
+                Page?: {
+                  characters?: Array<{
+                    id: number;
+                    name?: { full?: string };
+                    image?: { large?: string; medium?: string };
+                    media?: { nodes?: Array<{ title?: { english?: string; romaji?: string } }> };
+                  }>;
+                };
+              };
+            };
+            for (const ch of json.data?.Page?.characters || []) {
+              const name = ch.name?.full?.trim();
+              if (!name) continue;
+              const mediaTitle =
+                ch.media?.nodes?.[0]?.title?.english || ch.media?.nodes?.[0]?.title?.romaji;
+              const img = ch.image?.large || ch.image?.medium || '';
+              liveCandidates.push(
+                createEntityRef({
+                  kind: 'character',
+                  name,
+                  role: mediaTitle || 'Anime / Manga Character',
+                  ...(img ? { avatarUrl: img } : {}),
+                  domainHint: 'watch',
+                  anilistId: ch.id,
+                  ...(mediaTitle ? { sourceContextTitle: mediaTitle } : {}),
+                })
+              );
+            }
+          } catch {
+            // Non-blocking
+          }
+        })()
+      );
+    }
+
+    // 3. AniList Staff (Mangaka / Directors)
+    if (filter === 'creator' || filter === 'all') {
+      tasks.push(
+        (async () => {
+          try {
+            const gql = `query ($search: String) {
+              Page(perPage: 4) {
+                staff(search: $search, sort: FAVOURITES_DESC) {
+                  id
+                  name { full }
+                  primaryOccupations
+                  image { large medium }
+                }
+              }
+            }`;
+            const res = await fetch(ANILIST_GRAPHQL_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ query: gql, variables: { search: cleanQ } }),
+              signal: AbortSignal.timeout(5500),
+            });
+            if (!res.ok) return;
+            const json = (await res.json()) as {
+              data?: {
+                Page?: {
+                  staff?: Array<{
+                    id: number;
+                    name?: { full?: string };
+                    primaryOccupations?: string[];
+                    image?: { large?: string; medium?: string };
+                  }>;
+                };
+              };
+            };
+            for (const st of json.data?.Page?.staff || []) {
+              const name = st.name?.full?.trim();
+              if (!name) continue;
+              const role = (st.primaryOccupations || []).slice(0, 2).join(', ') || 'Creator';
+              const img = st.image?.large || st.image?.medium || '';
+              liveCandidates.push(
+                createEntityRef({
+                  kind: 'creator',
+                  name,
+                  role,
+                  ...(img ? { avatarUrl: img } : {}),
+                  domainHint: 'read',
+                  anilistId: st.id,
+                })
+              );
+            }
+          } catch {
+            // Non-blocking
+          }
+        })()
+      );
+    }
+
+    // 4. Open Library Authors
+    if (filter === 'creator' || filter === 'all') {
+      tasks.push(
+        (async () => {
+          try {
+            const res = await fetch(
+              `https://openlibrary.org/search/authors.json?q=${encodeURIComponent(cleanQ)}&limit=5`,
+              { signal: AbortSignal.timeout(5000) }
+            );
+            if (!res.ok) return;
+            const json = (await res.json()) as {
+              docs?: Array<{ name?: string; work_count?: number; top_work?: string }>;
+            };
+            for (const a of json.docs || []) {
+              const name = a.name?.trim();
+              const workCount = a.work_count || 0;
+              const topWork = a.top_work?.trim();
+              if (!name || workCount < 2 || !topWork) continue;
+              liveCandidates.push(
+                createEntityRef({
+                  kind: 'creator',
+                  name,
+                  role: `Author · ${topWork}`,
+                  domainHint: 'read',
+                })
+              );
+            }
+          } catch {
+            // Non-blocking
+          }
+        })()
+      );
+    }
+
+    // 5. IGDB Game Studio lookup
+    if (filter === 'creator' || (filter === 'all' && cleanQ.length >= 3)) {
+      tasks.push(
+        (async () => {
+          try {
+            const res = await fetch(
+              `/api/igdb?action=company&q=${encodeURIComponent(cleanQ)}`,
+              { signal: AbortSignal.timeout(6500) }
+            );
+            if (!res.ok) return;
+            const json = (await res.json()) as {
+              configured?: boolean;
+              company?: { name?: string; logoUrl?: string } | null;
+              items?: unknown[];
+            };
+            const compName = json.company?.name?.trim();
+            if (!json.configured || !compName) return;
+            const qNorm = normalizeEntityName(cleanQ);
+            const cNorm = normalizeEntityName(compName);
+            if (!cNorm.includes(qNorm) && !qNorm.includes(cNorm)) return;
+            liveCandidates.push(
+              createEntityRef({
+                kind: 'creator',
+                name: compName,
+                role: 'Game Studio',
+                ...(json.company?.logoUrl ? { avatarUrl: json.company.logoUrl } : {}),
+                domainHint: 'play',
+                igdbCompanyName: compName,
+              })
+            );
+          } catch {
+            // Non-blocking
+          }
+        })()
+      );
+    }
+
+    await Promise.allSettled(tasks);
+
+    // Enrich missing portraits on top live candidates (e.g., Ryu, Spock, Scott Snyder, Matt Haig)
+    const combinedRaw = dedupeEntityRefs([...localHits, ...liveCandidates], 24);
+    const missingPortraits = combinedRaw.filter((e) => !e.avatarUrl).slice(0, 8);
+    if (missingPortraits.length > 0) {
+      const portraitHits = await resolveEntityPortraits(missingPortraits);
+      for (let i = 0; i < combinedRaw.length; i += 1) {
+        const hit = portraitHits[combinedRaw[i].canonicalId];
+        if (hit && !combinedRaw[i].avatarUrl) {
+          combinedRaw[i] = { ...combinedRaw[i], avatarUrl: hit };
+        }
+      }
+    }
+
+    if (liveCandidates.length > 0) {
+      entitySearchCache.set(cacheKey, { ts: Date.now(), data: combinedRaw });
+    }
+    return combinedRaw;
+  })();
+
+  inflightEntitySearches.set(cacheKey, runSearch);
+  try {
+    const resolved = await runSearch;
+    const normQ = normalizeEntityName(cleanQ);
+    const ranked = dedupeEntityRefs([...localHits, ...resolved], 24).sort((a, b) => {
+      const aNorm = normalizeEntityName(a.name);
+      const bNorm = normalizeEntityName(b.name);
+      const aExact = aNorm === normQ ? 2 : aNorm.startsWith(normQ) ? 1 : 0;
+      const bExact = bNorm === normQ ? 2 : bNorm.startsWith(normQ) ? 1 : 0;
+      if (bExact !== aExact) return bExact - aExact;
+      const aPic = a.avatarUrl ? 1 : 0;
+      const bPic = b.avatarUrl ? 1 : 0;
+      return bPic - aPic;
+    });
+    return ranked.slice(0, filter === 'all' ? 8 : 12);
+  } finally {
+    inflightEntitySearches.delete(cacheKey);
+  }
 }

@@ -613,3 +613,398 @@ export function collectLocalLibraryWorksForEntity(
 
   return results;
 }
+
+/** Searches local bookmarked library items and canonical aliases for Characters, Cast, or Creators. */
+export function searchLocalLibraryEntities(
+  query: string,
+  filter: 'all' | EntityKind,
+  state: CueStoreState
+): EntityRef[] {
+  const normQ = normalizeEntityName(query);
+  if (!normQ || normQ.length < 2) return [];
+  const candidates: EntityRef[] = [];
+
+  const matchesText = (name: string) => {
+    const n = normalizeEntityName(name);
+    return n.includes(normQ) || normQ.includes(n);
+  };
+
+  if (filter === 'all' || filter === 'character') {
+    for (const target of CHARACTER_ALIASES) {
+      const hitAlias =
+        normalizeEntityName(target.displayName).includes(normQ) ||
+        target.aliases.some((a) => a.includes(normQ) || normQ === a) ||
+        (target.franchiseQuery ? normalizeEntityName(target.franchiseQuery).includes(normQ) : false);
+      if (hitAlias) {
+        candidates.push(
+          createEntityRef({
+            kind: 'character',
+            name: target.displayName,
+            role: target.franchiseQuery || 'Character',
+            domainHint: target.originDomain || 'watch',
+            ...(target.comicWiki ? { comicWiki: target.comicWiki } : {}),
+          })
+        );
+      }
+    }
+  }
+
+  for (const id of state.showOrder) {
+    const s = state.shows[id];
+    if (!s || !state.showProgress[s.id]?.bookmarked) continue;
+    for (const c of s.cast || []) {
+      if ((filter === 'all' || filter === 'cast') && matchesText(c.actor)) {
+        const parsedId = Number(c.id);
+        candidates.push(
+          createEntityRef({
+            kind: 'cast',
+            name: c.actor,
+            role: c.character ? `as ${c.character} · ${s.title}` : s.title,
+            ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
+            domainHint: 'watch',
+            sourceContextTitle: s.title,
+            tmdbPersonId: c.tmdbPersonId || (Number.isInteger(parsedId) && parsedId > 0 ? parsedId : undefined),
+            anilistId: c.anilistId,
+          })
+        );
+      }
+      if (filter === 'all' || filter === 'character') {
+        for (const ch of splitCharacterNames(c.character)) {
+          if (matchesText(ch)) {
+            candidates.push(
+              createEntityRef({
+                kind: 'character',
+                name: ch,
+                role: `${s.title} · ${c.actor}`,
+                ...(c.avatarUrl ? { fallbackAvatarUrl: c.avatarUrl } : {}),
+                domainHint: 'watch',
+                sourceContextTitle: s.title,
+              })
+            );
+          }
+        }
+      }
+    }
+    if (filter === 'all' || filter === 'creator') {
+      for (const cr of s.creators || []) {
+        if (matchesText(cr.name)) {
+          candidates.push(
+            createEntityRef({
+              kind: 'creator',
+              name: cr.name,
+              role: cr.role ? `${cr.role} · ${s.title}` : `Creator · ${s.title}`,
+              ...(cr.avatarUrl ? { avatarUrl: cr.avatarUrl } : {}),
+              domainHint: 'watch',
+              sourceContextTitle: s.title,
+              tmdbPersonId: cr.tmdbPersonId,
+            })
+          );
+        }
+      }
+    }
+  }
+
+  for (const id of state.movieOrder) {
+    const m = state.movies[id];
+    if (!m || !state.movieProgress[m.id]) continue;
+    for (const c of m.cast || []) {
+      if ((filter === 'all' || filter === 'cast') && matchesText(c.actor)) {
+        const parsedId = Number(c.id);
+        candidates.push(
+          createEntityRef({
+            kind: 'cast',
+            name: c.actor,
+            role: c.character ? `as ${c.character} · ${m.title}` : m.title,
+            ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
+            domainHint: 'watch',
+            sourceContextTitle: m.title,
+            tmdbPersonId: c.tmdbPersonId || (Number.isInteger(parsedId) && parsedId > 0 ? parsedId : undefined),
+          })
+        );
+      }
+      if (filter === 'all' || filter === 'character') {
+        for (const ch of splitCharacterNames(c.character)) {
+          if (matchesText(ch)) {
+            candidates.push(
+              createEntityRef({
+                kind: 'character',
+                name: ch,
+                role: `${m.title} · ${c.actor}`,
+                ...(c.avatarUrl ? { fallbackAvatarUrl: c.avatarUrl } : {}),
+                domainHint: 'watch',
+                sourceContextTitle: m.title,
+              })
+            );
+          }
+        }
+      }
+    }
+    if (filter === 'all' || filter === 'creator') {
+      for (const d of splitCreatorNames(m.director)) {
+        if (matchesText(d)) {
+          candidates.push(
+            createEntityRef({
+              kind: 'creator',
+              name: d,
+              role: `Director · ${m.title}`,
+              domainHint: 'watch',
+              sourceContextTitle: m.title,
+              tmdbPersonId: m.directorTmdbId,
+            })
+          );
+        }
+      }
+    }
+  }
+
+  if (filter === 'all' || filter === 'creator') {
+    for (const id of state.readOrder) {
+      const r = state.readItems[id];
+      if (!r || !state.readProgress[r.id]?.bookmarked) continue;
+      for (const c of splitCreatorNames(r.creator)) {
+        if (matchesText(c)) {
+          candidates.push(
+            createEntityRef({
+              kind: 'creator',
+              name: c,
+              role: `${r.format === 'novel' ? 'Author' : r.format === 'manga' ? 'Mangaka' : 'Creator'} · ${r.title}`,
+              domainHint: 'read',
+              sourceContextTitle: r.title,
+              ...(r.comicSeriesWiki ? { comicWiki: r.comicSeriesWiki } : {}),
+            })
+          );
+        }
+      }
+      if (r.issueDetails) {
+        for (const meta of Object.values(r.issueDetails).slice(0, 8)) {
+          for (const w of splitCreatorNames(meta.writers)) {
+            if (matchesText(w)) {
+              candidates.push(
+                createEntityRef({
+                  kind: 'creator',
+                  name: w,
+                  role: `Writer · ${r.title}`,
+                  domainHint: 'read',
+                  sourceContextTitle: r.title,
+                  ...(meta.wiki || r.comicSeriesWiki ? { comicWiki: meta.wiki || r.comicSeriesWiki } : {}),
+                })
+              );
+            }
+          }
+          for (const a of splitCreatorNames(meta.artists)) {
+            if (matchesText(a)) {
+              candidates.push(
+                createEntityRef({
+                  kind: 'creator',
+                  name: a,
+                  role: `Artist · ${r.title}`,
+                  domainHint: 'read',
+                  sourceContextTitle: r.title,
+                  ...(meta.wiki || r.comicSeriesWiki ? { comicWiki: meta.wiki || r.comicSeriesWiki } : {}),
+                })
+              );
+            }
+          }
+        }
+      }
+    }
+
+    for (const id of state.gameOrder) {
+      const g = state.games[id];
+      if (!g || !state.gameProgress[g.id]?.bookmarked) continue;
+      for (const d of splitCreatorNames(g.developer)) {
+        if (matchesText(d)) {
+          candidates.push(
+            createEntityRef({
+              kind: 'creator',
+              name: d,
+              role: `Developer · ${g.title}`,
+              domainHint: 'play',
+              sourceContextTitle: g.title,
+              igdbCompanyName: d,
+            })
+          );
+        }
+      }
+    }
+  }
+
+  return dedupeEntityRefs(candidates, 12);
+}
+
+const BROWSE_CHARACTER_SLUGS = [
+  'batman',
+  'spider-man',
+  'green-lantern',
+  'ryu',
+  'spock',
+  'son-goku',
+  'saitama',
+  'kratos',
+  'geralt-of-rivia',
+  'darth-vader',
+  'master-chief',
+  'monkey-d-luffy',
+];
+
+/** Builds curated empty-query browse cards for the Characters, Cast, or Creators Search tabs. */
+export function getBrowseEntitiesForScope(
+  kind: EntityKind,
+  state: CueStoreState
+): EntityRef[] {
+  if (kind === 'character') {
+    const out: EntityRef[] = [];
+    for (const slug of BROWSE_CHARACTER_SLUGS) {
+      const target = CHARACTER_ALIASES.find((a) => a.slug === slug);
+      if (!target) continue;
+      out.push(
+        createEntityRef({
+          kind: 'character',
+          name: target.displayName,
+          role: target.franchiseQuery || 'Character',
+          domainHint: target.originDomain || 'watch',
+          ...(target.comicWiki ? { comicWiki: target.comicWiki } : {}),
+        })
+      );
+    }
+    for (const id of state.showOrder) {
+      const s = state.shows[id];
+      if (!s || !state.showProgress[s.id]?.bookmarked) continue;
+      for (const c of (s.cast || []).slice(0, 3)) {
+        for (const ch of splitCharacterNames(c.character).slice(0, 1)) {
+          out.push(
+            createEntityRef({
+              kind: 'character',
+              name: ch,
+              role: s.title,
+              ...(c.avatarUrl ? { fallbackAvatarUrl: c.avatarUrl } : {}),
+              domainHint: 'watch',
+              sourceContextTitle: s.title,
+            })
+          );
+        }
+      }
+      if (out.length >= 24) break;
+    }
+    return dedupeEntityRefs(out, 16);
+  }
+
+  if (kind === 'cast') {
+    const counts = new Map<string, { ref: EntityRef; count: number }>();
+    const addActor = (
+      actor: string,
+      character: string,
+      title: string,
+      avatarUrl: string,
+      tmdbPersonId?: number
+    ) => {
+      if (!actor.trim() || isNonActingCreditRole(character)) return;
+      const ref = createEntityRef({
+        kind: 'cast',
+        name: actor,
+        role: character ? `${character} · ${title}` : title,
+        ...(avatarUrl ? { avatarUrl } : {}),
+        domainHint: 'watch',
+        sourceContextTitle: title,
+        tmdbPersonId,
+      });
+      const existing = counts.get(ref.canonicalId);
+      if (existing) {
+        existing.count += 1;
+        if (!existing.ref.avatarUrl && ref.avatarUrl) existing.ref = ref;
+      } else {
+        counts.set(ref.canonicalId, { ref, count: 1 });
+      }
+    };
+
+    for (const id of state.movieOrder) {
+      const m = state.movies[id];
+      if (!m || !state.movieProgress[m.id]) continue;
+      for (const c of (m.cast || []).slice(0, 6)) {
+        const pid = c.tmdbPersonId || (Number(c.id) > 0 ? Number(c.id) : undefined);
+        addActor(c.actor, c.character, m.title, c.avatarUrl, pid);
+      }
+    }
+    for (const id of state.showOrder) {
+      const s = state.shows[id];
+      if (!s || !state.showProgress[s.id]?.bookmarked) continue;
+      for (const c of (s.cast || []).slice(0, 6)) {
+        const pid = c.tmdbPersonId || (Number(c.id) > 0 ? Number(c.id) : undefined);
+        addActor(c.actor, c.character, s.title, c.avatarUrl, pid);
+      }
+    }
+    return Array.from(counts.values())
+      .sort((a, b) => b.count - a.count || Number(Boolean(b.ref.avatarUrl)) - Number(Boolean(a.ref.avatarUrl)))
+      .slice(0, 16)
+      .map((x) => x.ref);
+  }
+
+  // creators
+  const creators: EntityRef[] = [];
+  for (const id of state.movieOrder) {
+    const m = state.movies[id];
+    if (!m || !state.movieProgress[m.id]) continue;
+    for (const d of splitCreatorNames(m.director)) {
+      creators.push(
+        createEntityRef({
+          kind: 'creator',
+          name: d,
+          role: `Director · ${m.title}`,
+          domainHint: 'watch',
+          sourceContextTitle: m.title,
+          tmdbPersonId: m.directorTmdbId,
+        })
+      );
+    }
+  }
+  for (const id of state.showOrder) {
+    const s = state.shows[id];
+    if (!s || !state.showProgress[s.id]?.bookmarked) continue;
+    for (const cr of s.creators || []) {
+      creators.push(
+        createEntityRef({
+          kind: 'creator',
+          name: cr.name,
+          role: cr.role || `Creator · ${s.title}`,
+          ...(cr.avatarUrl ? { avatarUrl: cr.avatarUrl } : {}),
+          domainHint: 'watch',
+          sourceContextTitle: s.title,
+          tmdbPersonId: cr.tmdbPersonId,
+        })
+      );
+    }
+  }
+  for (const id of state.readOrder) {
+    const r = state.readItems[id];
+    if (!r || !state.readProgress[r.id]?.bookmarked) continue;
+    for (const c of splitCreatorNames(r.creator)) {
+      creators.push(
+        createEntityRef({
+          kind: 'creator',
+          name: c,
+          role: `${r.format === 'novel' ? 'Author' : r.format === 'manga' ? 'Mangaka' : 'Creator'} · ${r.title}`,
+          domainHint: 'read',
+          sourceContextTitle: r.title,
+          ...(r.comicSeriesWiki ? { comicWiki: r.comicSeriesWiki } : {}),
+        })
+      );
+    }
+  }
+  for (const id of state.gameOrder) {
+    const g = state.games[id];
+    if (!g || !state.gameProgress[g.id]?.bookmarked) continue;
+    for (const d of splitCreatorNames(g.developer)) {
+      creators.push(
+        createEntityRef({
+          kind: 'creator',
+          name: d,
+          role: `Developer · ${g.title}`,
+          domainHint: 'play',
+          sourceContextTitle: g.title,
+          igdbCompanyName: d,
+        })
+      );
+    }
+  }
+  return dedupeEntityRefs(creators, 16);
+}
