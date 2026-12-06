@@ -43,6 +43,9 @@ const creditsCache = new Map<
 >();
 const entityWorksCache = new Map<string, { ts: number; data: EntityProfileResult }>();
 const inflightEntityLoads = new Map<string, Promise<EntityProfileResult>>();
+const PORTRAIT_CACHE_TTL_MS = 30 * 60 * 1000;
+const portraitCache = new Map<string, { ts: number; url: string | null }>();
+const inflightPortraitLookups = new Map<string, Promise<string | null>>();
 
 const ICONIC_ANIME_SLUGS = new Set([
   'son-goku',
@@ -222,8 +225,8 @@ export async function fetchComicMediaCredits(
     );
     if (!res.ok) return { characters: [], creators: [] };
     const data = (await res.json()) as {
-      characters?: Array<{ name: string; role?: string }>;
-      creators?: Array<{ name: string; role?: string }>;
+      characters?: Array<{ name: string; role?: string; avatarUrl?: string }>;
+      creators?: Array<{ name: string; role?: string; avatarUrl?: string }>;
     };
     const characters = dedupeEntityRefs(
       (data.characters || []).map((c) =>
@@ -231,6 +234,7 @@ export async function fetchComicMediaCredits(
           kind: 'character',
           name: c.name,
           role: c.role || 'Featured',
+          ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
           domainHint: 'read',
           comicWiki: wiki,
           sourceContextTitle: pageTitle,
@@ -244,6 +248,7 @@ export async function fetchComicMediaCredits(
           kind: 'creator',
           name: c.name,
           role: c.role || 'Creator',
+          ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
           domainHint: 'read',
           comicWiki: wiki,
           sourceContextTitle: pageTitle,
@@ -1085,4 +1090,304 @@ function reconcileWorksWithLibrary(
     subtitle: base.subtitle,
     works,
   };
+}
+
+const BAD_PORTRAIT_RE =
+  /(\.svg(?:\?|$)|Disambig|Commons-logo|Flag_of_|Question_book|Wiki_letter|Symbol_|No_image|Placeholder)/i;
+
+function isUsablePortraitUrl(url?: string): url is string {
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  return !BAD_PORTRAIT_RE.test(url);
+}
+
+function doesWikiTitleMatchEntity(pageTitle: string, entityName: string): boolean {
+  const normPage = normalizeEntityName(pageTitle);
+  const normEnt = normalizeEntityName(entityName);
+  if (!normPage || !normEnt) return false;
+  if (normPage === normEnt || normPage.includes(normEnt) || normEnt.includes(normPage)) {
+    return true;
+  }
+  const entTokens = normEnt.split(/\s+/).filter(Boolean);
+  const lastToken = entTokens[entTokens.length - 1] || '';
+  return lastToken.length >= 3 && normPage.split(/\s+/).includes(lastToken);
+}
+
+function getWikipediaDomainHint(entity: EntityRef): string {
+  if (entity.kind === 'character') return 'character';
+  if (entity.comicWiki || /writer|artist|penciller|creator/i.test(entity.role || '')) {
+    return 'comics';
+  }
+  if (entity.domainHint === 'read') return 'author';
+  if (/director/i.test(entity.role || '')) return 'director';
+  return 'creator';
+}
+
+async function fetchWikipediaBatchPortraits(
+  names: string[]
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  if (names.length === 0) return found;
+
+  for (let i = 0; i < names.length; i += 12) {
+    const chunk = names.slice(i, i + 12);
+    try {
+      const res = await fetch(
+        `https://en.wikipedia.org/w/api.php?origin=*&action=query&prop=pageimages&piprop=thumbnail&pilicense=any&pithumbsize=320&redirects=1&format=json&titles=${encodeURIComponent(
+          chunk.join('|')
+        )}`,
+        { signal: AbortSignal.timeout(5500) }
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        query?: {
+          normalized?: Array<{ from: string; to: string }>;
+          redirects?: Array<{ from: string; to: string }>;
+          pages?: Record<
+            string,
+            { title?: string; thumbnail?: { source?: string }; missing?: unknown }
+          >;
+        };
+      };
+      const q = json.query;
+      const normMap = new Map<string, string>();
+      for (const n of q?.normalized || []) normMap.set(n.from, n.to);
+      const redirMap = new Map<string, string>();
+      for (const r of q?.redirects || []) redirMap.set(r.from, r.to);
+
+      const thumbByTitle = new Map<string, string>();
+      for (const p of Object.values(q?.pages || {})) {
+        if (p.missing !== undefined || !p.title) continue;
+        const src = p.thumbnail?.source;
+        if (isUsablePortraitUrl(src)) {
+          thumbByTitle.set(p.title.toLowerCase(), src);
+        }
+      }
+
+      for (const rawName of chunk) {
+        const afterNorm = normMap.get(rawName) || rawName;
+        const finalTitle = redirMap.get(afterNorm) || afterNorm;
+        const hit =
+          thumbByTitle.get(finalTitle.toLowerCase()) ||
+          thumbByTitle.get(rawName.toLowerCase());
+        if (hit) {
+          found.set(rawName.toLowerCase(), hit);
+        }
+      }
+    } catch {
+      // Continue remaining chunks / sources cleanly
+    }
+  }
+  return found;
+}
+
+async function fetchWikipediaSearchPortrait(entity: EntityRef): Promise<string | null> {
+  try {
+    const query = `${entity.name} ${getWikipediaDomainHint(entity)}`;
+    const res = await fetch(
+      `https://en.wikipedia.org/w/api.php?origin=*&action=query&generator=search&gsrsearch=${encodeURIComponent(
+        query
+      )}&gsrlimit=2&prop=pageimages&piprop=thumbnail&pilicense=any&pithumbsize=320&format=json`,
+      { signal: AbortSignal.timeout(5000) }
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          { index?: number; title?: string; thumbnail?: { source?: string } }
+        >;
+      };
+    };
+    const pages = Object.values(json.query?.pages || {}).sort(
+      (a, b) => (a.index ?? 99) - (b.index ?? 99)
+    );
+    for (const p of pages) {
+      if (!p.title || !isUsablePortraitUrl(p.thumbnail?.source)) continue;
+      if (doesWikiTitleMatchEntity(p.title, entity.name)) {
+        return p.thumbnail.source;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchTmdbPersonPortrait(entity: EntityRef): Promise<string | null> {
+  try {
+    const qs = new URLSearchParams({ action: 'person' });
+    if (entity.tmdbPersonId) qs.set('id', String(entity.tmdbPersonId));
+    qs.set('q', entity.name);
+    const res = await fetch(`/api/tmdb?${qs.toString()}`, {
+      signal: AbortSignal.timeout(5500),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      configured?: boolean;
+      person?: { avatarUrl?: string } | null;
+    };
+    const url = data.person?.avatarUrl;
+    return isUsablePortraitUrl(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchIgdbCompanyLogoPortrait(companyName: string): Promise<string | null> {
+  try {
+    const res = await fetch(
+      `/api/igdb?action=company&q=${encodeURIComponent(companyName)}`,
+      { signal: AbortSignal.timeout(7000) }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      configured?: boolean;
+      company?: { logoUrl?: string } | null;
+    };
+    const url = data.company?.logoUrl;
+    return isUsablePortraitUrl(url) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Enriches missing portraits for visible Characters / Cast / Creators via
+ * Wikipedia batch lookup, TMDB person fallback, IGDB company logo fallback,
+ * and domain-hinted Wikipedia search, with module-level TTL & in-flight dedupe.
+ */
+export async function resolveEntityPortraits(
+  entities: EntityRef[]
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const uniqueMissing: EntityRef[] = [];
+  const seenIds = new Set<string>();
+  const now = Date.now();
+
+  for (const e of entities) {
+    if (!e.canonicalId || seenIds.has(e.canonicalId)) continue;
+    seenIds.add(e.canonicalId);
+    if (e.avatarUrl) {
+      out[e.canonicalId] = e.avatarUrl;
+      continue;
+    }
+    const cached = portraitCache.get(e.canonicalId);
+    if (cached && now - cached.ts < PORTRAIT_CACHE_TTL_MS) {
+      if (cached.url) out[e.canonicalId] = cached.url;
+      continue;
+    }
+    uniqueMissing.push(e);
+  }
+
+  if (uniqueMissing.length === 0) return out;
+
+  // Separate entities already in-flight vs. new lookups needed
+  const awaitedPromises: Array<Promise<void>> = [];
+  const toResolve: EntityRef[] = [];
+
+  for (const e of uniqueMissing) {
+    const inflight = inflightPortraitLookups.get(e.canonicalId);
+    if (inflight) {
+      awaitedPromises.push(
+        inflight.then((url) => {
+          if (url) out[e.canonicalId] = url;
+        })
+      );
+    } else {
+      toResolve.push(e);
+    }
+  }
+
+  if (toResolve.length > 0) {
+    const batchPromise = (async () => {
+      const resolvedById = new Map<string, string>();
+      const setHit = (entity: EntityRef, url: string) => {
+        resolvedById.set(entity.canonicalId, url);
+        out[entity.canonicalId] = url;
+        portraitCache.set(entity.canonicalId, { ts: Date.now(), url });
+      };
+
+      // Source 1: Wikipedia batch (CORS-enabled)
+      const wikiTargets = Array.from(new Set(toResolve.map((e) => e.name)));
+      const wikiMap = await fetchWikipediaBatchPortraits(wikiTargets);
+      const stillMissing: EntityRef[] = [];
+
+      for (const e of toResolve) {
+        const hit = wikiMap.get(e.name.toLowerCase());
+        if (hit) {
+          setHit(e, hit);
+        } else {
+          stillMissing.push(e);
+        }
+      }
+
+      // Source 2 & 3: TMDB person (watch creators/cast) + IGDB company logo (play creators)
+      const afterSource2And3: EntityRef[] = [];
+      await Promise.all(
+        stillMissing.map(async (e) => {
+          if (
+            (e.domainHint === 'play' || Boolean(e.igdbCompanyName)) &&
+            e.kind === 'creator'
+          ) {
+            const logo = await fetchIgdbCompanyLogoPortrait(e.igdbCompanyName || e.name);
+            if (logo) {
+              setHit(e, logo);
+              return;
+            }
+          } else if (
+            e.domainHint === 'watch' &&
+            (e.kind === 'creator' || e.kind === 'cast')
+          ) {
+            const avatar = await fetchTmdbPersonPortrait(e);
+            if (avatar) {
+              setHit(e, avatar);
+              return;
+            }
+          }
+          afterSource2And3.push(e);
+        })
+      );
+
+      // Source 4: Domain-hinted Wikipedia search fallback (capped at 4 misses)
+      const searchCandidates = afterSource2And3
+        .filter((e) => e.kind === 'creator' || e.kind === 'character')
+        .slice(0, 4);
+      await Promise.all(
+        searchCandidates.map(async (e) => {
+          const hit = await fetchWikipediaSearchPortrait(e);
+          if (hit) {
+            setHit(e, hit);
+          }
+        })
+      );
+
+      // Cache negatives briefly so re-renders don't re-hit external APIs
+      for (const e of toResolve) {
+        if (!resolvedById.has(e.canonicalId)) {
+          portraitCache.set(e.canonicalId, { ts: Date.now(), url: null });
+        }
+      }
+
+      return resolvedById;
+    })();
+
+    for (const e of toResolve) {
+      const p = batchPromise
+        .then((map) => map.get(e.canonicalId) || null)
+        .finally(() => {
+          if (inflightPortraitLookups.get(e.canonicalId) === p) {
+            inflightPortraitLookups.delete(e.canonicalId);
+          }
+        });
+      inflightPortraitLookups.set(e.canonicalId, p);
+      awaitedPromises.push(
+        p.then((url) => {
+          if (url) out[e.canonicalId] = url;
+        })
+      );
+    }
+  }
+
+  await Promise.allSettled(awaitedPromises);
+  return out;
 }

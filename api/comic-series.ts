@@ -2509,38 +2509,99 @@ export async function fetchComicCollectionIssuesPayload(params: {
   return { totalIssues: 0, issues: {} };
 }
 
-function extractWikitextLinks(rawSection: string): string[] {
-  const out: string[] = [];
+interface FandomLinkEntry {
+  target: string;
+  name: string;
+}
+
+function cleanFandomEntityLabel(raw: string): string {
+  return raw
+    .replace(
+      /\s*\((?:New Earth|Prime Earth|Earth-[\w-]+|Post-Crisis|Pre-Crisis|Absolute Universe|Ultimate Universe|deceased)[^)]*\)\s*/gi,
+      ''
+    )
+    .replace(/'''?/g, '')
+    .trim();
+}
+
+function extractWikitextLinkEntries(rawSection: string): FandomLinkEntry[] {
+  const out: FandomLinkEntry[] = [];
   const seen = new Set<string>();
-  const linkRe = /\[\[([^\]|#]+)(?:\|([^\]]+))?\]\]/g;
+  const linkRe = /\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\]/g;
   let m: RegExpExecArray | null;
   while ((m = linkRe.exec(rawSection)) !== null) {
     const target = m[1].trim();
-    const label = (m[2] || m[1]).trim();
-    if (!label || /^(?:Category|File|Image|Template|Marvel|DC):/i.test(target)) continue;
-    const clean = label
-      .replace(/\s*\((?:New Earth|Prime Earth|Earth-\d+|Post-Crisis|Pre-Crisis|deceased)[^)]*\)\s*/gi, '')
-      .replace(/'''?/g, '')
-      .trim();
+    const rawLabel = (m[2] || m[1]).trim();
+    if (
+      !rawLabel ||
+      /^(?:Category|File|Image|Template|Marvel|DC|Special|Help|User|Talk):/i.test(target)
+    ) {
+      continue;
+    }
+    const clean = cleanFandomEntityLabel(rawLabel);
     if (!clean || clean.length < 2 || seen.has(clean.toLowerCase())) continue;
     seen.add(clean.toLowerCase());
-    out.push(clean);
+    out.push({ target, name: clean });
   }
   return out;
 }
 
-/** Extracts top featured characters and creators from a Fandom series or first-issue page. */
+function extractBulletWikitextEntries(rawSection: string): FandomLinkEntry[] {
+  const topLines = rawSection
+    .split(/\r?\n/)
+    .filter((line) => /^\s*\*(?!\*)/.test(line));
+  if (topLines.length > 0) {
+    const out: FandomLinkEntry[] = [];
+    const seen = new Set<string>();
+    for (const line of topLines) {
+      // Take the primary subject link on each top-level bullet line, ignoring {{Flashback}}/extra tags
+      const entries = extractWikitextLinkEntries(line);
+      if (entries.length > 0) {
+        const first = entries[0];
+        if (!seen.has(first.name.toLowerCase())) {
+          seen.add(first.name.toLowerCase());
+          out.push(first);
+        }
+      }
+    }
+    return out;
+  }
+  return extractWikitextLinkEntries(rawSection);
+}
+
+function extractPlainCreatorEntries(rawField: string): FandomLinkEntry[] {
+  const linked = extractWikitextLinkEntries(rawField);
+  if (linked.length > 0) return linked;
+  const cleaned = rawField
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\{\{[^}]*\}\}/g, '')
+    .trim();
+  if (!cleaned) return [];
+  const out: FandomLinkEntry[] = [];
+  const seen = new Set<string>();
+  for (const part of cleaned.split(/[;\n,]+/)) {
+    const name = cleanFandomEntityLabel(part);
+    if (!name || name.length < 2 || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push({ target: name, name });
+  }
+  return out;
+}
+
+/** Extracts top featured characters and creators from a Fandom series or first-issue page, with Fandom portraits. */
 export async function fetchComicCreditsPayload(
   wiki: ComicWikiSlug,
   pageTitle: string
 ): Promise<{
-  characters: Array<{ name: string; role?: string }>;
-  creators: Array<{ name: string; role?: string }>;
+  characters: Array<{ name: string; role?: string; avatarUrl?: string }>;
+  creators: Array<{ name: string; role?: string; avatarUrl?: string }>;
 }> {
   if (!pageTitle.trim()) return { characters: [], creators: [] };
-  const tryTitles = pageTitle.includes('Vol') && !/\s+\d+$/.test(pageTitle)
-    ? `${pageTitle} 1|${pageTitle}`
-    : pageTitle;
+  const needsFirstIssue =
+    /\bVol(?:ume)?\s+\d+$/i.test(pageTitle.trim()) ||
+    (!/\s+\d+$/.test(pageTitle.trim()) && pageTitle.includes('Vol'));
+  const tryTitles = needsFirstIssue ? `${pageTitle} 1|${pageTitle}` : pageTitle;
   try {
     const res = await upstreamFetch(
       `https://${wiki}.fandom.com/api.php?action=query&titles=${encodeURIComponent(
@@ -2553,50 +2614,138 @@ export async function fetchComicCreditsPayload(
       query?: { pages?: Record<string, MediaWikiQueryPage> };
     };
     const pages = Object.values(json.query?.pages || {}).filter((p) => p.missing === undefined);
-    const charNames: Array<{ name: string; role?: string }> = [];
+    const charCandidates: Array<{ target: string; name: string; role?: string }> = [];
     const seenChar = new Set<string>();
-    const creatorList: Array<{ name: string; role?: string }> = [];
+    const creatorCandidates: Array<{ target: string; name: string; role?: string }> = [];
     const seenCreator = new Set<string>();
 
-    const addChar = (name: string, role?: string) => {
-      const k = name.toLowerCase();
-      if (!name || seenChar.has(k) || charNames.length >= 6) return;
+    const addChar = (entry: FandomLinkEntry, role?: string) => {
+      const k = entry.name.toLowerCase();
+      if (!entry.name || seenChar.has(k) || charCandidates.length >= 6) return;
       seenChar.add(k);
-      charNames.push({ name, role });
+      charCandidates.push({ ...entry, role });
     };
-    const addCreator = (name: string, role?: string) => {
-      const k = name.toLowerCase();
-      if (!name || seenCreator.has(k) || creatorList.length >= 6) return;
+    const addCreator = (entry: FandomLinkEntry, role?: string) => {
+      const k = entry.name.toLowerCase();
+      if (!entry.name || seenCreator.has(k) || creatorCandidates.length >= 6) return;
       seenCreator.add(k);
-      creatorList.push({ name, role });
+      creatorCandidates.push({ ...entry, role });
     };
 
     for (const p of pages) {
       const wt = getRevisionText(p);
       if (!wt) continue;
+
       const appBlock =
-        wt.match(/\|\s*Appearances\d*\s*=([\s\S]*?)(?=\n\s*\|\s*[A-Za-z]|\n\s*\}\})/i)?.[1] ||
+        wt.match(/\|\s*Appear(?:ances|ing)\d*\s*=([\s\S]*?)(?=\n\s*\|\s*[A-Za-z]|\n\s*\}\}|$)/i)?.[1] ||
+        wt.match(/==+\s*Appear(?:ances|ing)[^=]*==+([\s\S]*?)(?=\n==[^=]|$)/i)?.[1] ||
+        '';
+      const featuredSection =
+        appBlock.match(/'''Featured Characters:?'''([\s\S]*?)(?='''(?:Supporting|Antagonists|Other|Races|Locations|Items|Vehicles|Minor)|==|$)/i)?.[1] ||
+        wt.match(/'''Featured Characters:?'''([\s\S]*?)(?='''(?:Supporting|Antagonists|Other|Races|Locations|Items|Vehicles|Minor)|==|$)/i)?.[1] ||
         wt.match(/==+\s*Featured Characters\s*==+([\s\S]*?)(?=\n==|$)/i)?.[1] ||
         wt.match(/==+\s*Main Characters\s*==+([\s\S]*?)(?=\n==|$)/i)?.[1] ||
         '';
-      if (appBlock) {
-        const featuredChunk =
-          appBlock.match(/Featured Characters:?([\s\S]*?)(?:Supporting|Antagonists|Minor|Other|$)/i)?.[1] ||
-          appBlock;
-        for (const ch of extractWikitextLinks(featuredChunk)) {
+      const supportingSection =
+        appBlock.match(/'''Supporting Characters:?'''([\s\S]*?)(?='''(?:Antagonists|Other|Races|Locations|Items|Vehicles|Minor)|==|$)/i)?.[1] ||
+        wt.match(/'''Supporting Characters:?'''([\s\S]*?)(?='''(?:Antagonists|Other|Races|Locations|Items|Vehicles|Minor)|==|$)/i)?.[1] ||
+        '';
+      const antagonistsSection =
+        appBlock.match(/'''(?:Antagonists|Villains):?'''([\s\S]*?)(?='''(?:Other|Races|Locations|Items|Vehicles|Minor)|==|$)/i)?.[1] ||
+        wt.match(/'''(?:Antagonists|Villains):?'''([\s\S]*?)(?='''(?:Other|Races|Locations|Items|Vehicles|Minor)|==|$)/i)?.[1] ||
+        '';
+
+      for (const ch of extractBulletWikitextEntries(featuredSection)) {
+        addChar(ch, 'Featured');
+      }
+      for (const ch of extractBulletWikitextEntries(supportingSection)) {
+        addChar(ch, 'Supporting');
+      }
+      for (const ch of extractBulletWikitextEntries(antagonistsSection)) {
+        addChar(ch, 'Antagonist');
+      }
+      if (charCandidates.length === 0 && appBlock) {
+        for (const ch of extractBulletWikitextEntries(appBlock)) {
           addChar(ch, 'Featured');
         }
       }
 
       const writersField = wt.match(/\|\s*Writers?\d*\s*=([^\n|]+)/i)?.[1] || '';
-      for (const w of extractWikitextLinks(writersField)) addCreator(w, 'Writer');
+      for (const w of extractPlainCreatorEntries(writersField)) addCreator(w, 'Writer');
       const artistsField = wt.match(/\|\s*(?:Artists?|Pencillers?)\d*\s*=([^\n|]+)/i)?.[1] || '';
-      for (const a of extractWikitextLinks(artistsField)) addCreator(a, 'Artist');
+      for (const a of extractPlainCreatorEntries(artistsField)) addCreator(a, 'Artist');
       const creatorsField = wt.match(/\|\s*Creators?\s*=([^\n|]+)/i)?.[1] || '';
-      for (const c of extractWikitextLinks(creatorsField)) addCreator(c, 'Creator');
+      for (const c of extractPlainCreatorEntries(creatorsField)) addCreator(c, 'Creator');
     }
 
-    return { characters: charNames, creators: creatorList };
+    // Batch Fandom pageimages lookup so characters & creators get real wiki art
+    const targetTitles = Array.from(
+      new Set([...charCandidates, ...creatorCandidates].map((e) => e.target).filter(Boolean))
+    ).slice(0, 14);
+    const avatarByTarget = new Map<string, string>();
+    if (targetTitles.length > 0) {
+      try {
+        const imgRes = await upstreamFetch(
+          `https://${wiki}.fandom.com/api.php?action=query&titles=${encodeURIComponent(
+            targetTitles.join('|')
+          )}&prop=pageimages&pithumbsize=320&redirects=1&format=json`,
+          4500
+        );
+        if (imgRes.ok) {
+          const imgJson = (await imgRes.json()) as {
+            query?: {
+              normalized?: Array<{ from: string; to: string }>;
+              redirects?: Array<{ from: string; to: string }>;
+              pages?: Record<
+                string,
+                { title?: string; thumbnail?: { source?: string }; missing?: unknown }
+              >;
+            };
+          };
+          const q = imgJson.query;
+          const normMap = new Map<string, string>();
+          for (const n of q?.normalized || []) normMap.set(n.from, n.to);
+          const redirMap = new Map<string, string>();
+          for (const r of q?.redirects || []) redirMap.set(r.from, r.to);
+
+          const thumbByTitle = new Map<string, string>();
+          for (const page of Object.values(q?.pages || {})) {
+            if (page.missing !== undefined || !page.title || !page.thumbnail?.source) continue;
+            thumbByTitle.set(page.title.toLowerCase(), upscaleFandomThumb(page.thumbnail.source));
+          }
+
+          for (const rawTitle of targetTitles) {
+            const afterNorm = normMap.get(rawTitle) || rawTitle;
+            const finalTitle = redirMap.get(afterNorm) || afterNorm;
+            const thumb =
+              thumbByTitle.get(finalTitle.toLowerCase()) ||
+              thumbByTitle.get(rawTitle.toLowerCase());
+            if (thumb) {
+              avatarByTarget.set(rawTitle.toLowerCase(), thumb);
+            }
+          }
+        }
+      } catch {
+        // Non-blocking: return credits without portraits if image batch times out
+      }
+    }
+
+    return {
+      characters: charCandidates.map((c) => ({
+        name: c.name,
+        ...(c.role ? { role: c.role } : {}),
+        ...(avatarByTarget.get(c.target.toLowerCase())
+          ? { avatarUrl: avatarByTarget.get(c.target.toLowerCase()) }
+          : {}),
+      })),
+      creators: creatorCandidates.map((c) => ({
+        name: c.name,
+        ...(c.role ? { role: c.role } : {}),
+        ...(avatarByTarget.get(c.target.toLowerCase())
+          ? { avatarUrl: avatarByTarget.get(c.target.toLowerCase()) }
+          : {}),
+      })),
+    };
   } catch {
     return { characters: [], creators: [] };
   }

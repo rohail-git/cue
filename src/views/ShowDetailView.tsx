@@ -43,7 +43,11 @@ import {
 import { useCueStore, useModalBackHandler } from '../store/useCueStore';
 import type { DetailCardMode, EntityRef, Episode, Season } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
-import { createEntityRef, splitCharacterNames } from '../utils/entities';
+import {
+  createEntityRef,
+  isNonActingCreditRole,
+  splitCharacterNames,
+} from '../utils/entities';
 import {
   formatRating,
   getSeasonEpisodeAverage,
@@ -313,21 +317,23 @@ export function ShowDetailView({ showId }: { showId: string }) {
         entityCreators: [] as EntityRef[],
       };
     }
+    const actingCast = show.cast.filter((c) => !isNonActingCreditRole(c.character));
     const characters: EntityRef[] =
       show.mediaType === 'anime' && aniCredits.characters.length > 0
         ? aniCredits.characters
-        : show.cast.flatMap((c) =>
+        : actingCast.flatMap((c) =>
             splitCharacterNames(c.character).map((charName) =>
               createEntityRef({
                 kind: 'character',
                 name: charName,
                 role: c.actor,
+                ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
                 domainHint: 'watch',
                 sourceContextTitle: show.title,
               })
             )
           );
-    const cast: EntityRef[] = show.cast.slice(0, 8).map((c) => {
+    const cast: EntityRef[] = actingCast.slice(0, 8).map((c) => {
       const parsedId = Number(c.id);
       const tmdbPersonId =
         c.tmdbPersonId || (Number.isInteger(parsedId) && parsedId > 0 ? parsedId : undefined);

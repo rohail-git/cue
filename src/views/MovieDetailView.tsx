@@ -31,7 +31,12 @@ import { useCueStore, useModalBackHandler } from '../store/useCueStore';
 import type { DetailCardMode, EntityRef } from '../types';
 import { getMediaCollectionBadge } from '../utils/collection';
 import { evaluateMovieCollectionProgress, findMovieCollection } from '../utils/containers';
-import { createEntityRef, splitCharacterNames, splitCreatorNames } from '../utils/entities';
+import {
+  createEntityRef,
+  isNonActingCreditRole,
+  splitCharacterNames,
+  splitCreatorNames,
+} from '../utils/entities';
 import { formatRating } from '../utils/ratings';
 import { cleanDisplayGenres } from '../utils/stats';
 
@@ -147,18 +152,20 @@ export function MovieDetailView({ movieId }: { movieId: string }) {
         entityCreators: [] as EntityRef[],
       };
     }
-    const characters: EntityRef[] = movie.cast.flatMap((c) =>
+    const actingCast = movie.cast.filter((c) => !isNonActingCreditRole(c.character));
+    const characters: EntityRef[] = actingCast.flatMap((c) =>
       splitCharacterNames(c.character).map((charName) =>
         createEntityRef({
           kind: 'character',
           name: charName,
           role: c.actor,
+          ...(c.avatarUrl ? { avatarUrl: c.avatarUrl } : {}),
           domainHint: 'watch',
           sourceContextTitle: movie.title,
         })
       )
     );
-    const cast: EntityRef[] = movie.cast.slice(0, 8).map((c) => {
+    const cast: EntityRef[] = actingCast.slice(0, 8).map((c) => {
       const parsedId = Number(c.id);
       const tmdbPersonId =
         c.tmdbPersonId || (Number.isInteger(parsedId) && parsedId > 0 ? parsedId : undefined);

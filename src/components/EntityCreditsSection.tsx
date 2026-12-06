@@ -1,4 +1,6 @@
-import { ChevronRight, Clapperboard, PenTool, Sparkles, User } from 'lucide-react';
+import { Clapperboard, PenTool, Sparkles, type LucideIcon } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { resolveEntityPortraits } from '../services/entityApi';
 import { useCueStore } from '../store/useCueStore';
 import type { EntityRef } from '../types';
 import { dedupeEntityRefs } from '../utils/entities';
@@ -18,187 +20,153 @@ function getInitials(name: string): string {
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
+function isStudioLogoCard(entity: EntityRef, avatarUrl: string): boolean {
+  if (/igdb\.com\/.*\/t_logo_/i.test(avatarUrl)) return true;
+  return (
+    entity.kind === 'creator' &&
+    (entity.domainHint === 'play' || Boolean(entity.igdbCompanyName))
+  );
+}
+
 export function EntityCreditsSection({
   characters = [],
   cast = [],
   creators = [],
 }: EntityCreditsSectionProps) {
   const { pushRoute } = useCueStore();
+  const [resolvedAvatars, setResolvedAvatars] = useState<Record<string, string>>({});
 
-  const dedupedCharacters = dedupeEntityRefs(characters, 6);
-  const dedupedCast = dedupeEntityRefs(cast, 8);
-  const dedupedCreators = dedupeEntityRefs(creators, 6);
+  const dedupedCharacters = useMemo(() => dedupeEntityRefs(characters, 6), [characters]);
+  const dedupedCast = useMemo(() => dedupeEntityRefs(cast, 8), [cast]);
+  const dedupedCreators = useMemo(() => dedupeEntityRefs(creators, 6), [creators]);
 
-  if (
-    dedupedCharacters.length === 0 &&
-    dedupedCast.length === 0 &&
-    dedupedCreators.length === 0
-  ) {
+  const allVisible = useMemo(
+    () => [...dedupedCharacters, ...dedupedCast, ...dedupedCreators],
+    [dedupedCharacters, dedupedCast, dedupedCreators]
+  );
+
+  const missingKey = useMemo(
+    () =>
+      allVisible
+        .filter((e) => !e.avatarUrl)
+        .map((e) => e.canonicalId)
+        .join('|'),
+    [allVisible]
+  );
+
+  useEffect(() => {
+    const missing = allVisible.filter((e) => !e.avatarUrl);
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    resolveEntityPortraits(missing).then((hits) => {
+      if (cancelled) return;
+      const entries = Object.entries(hits).filter(([, url]) => Boolean(url));
+      if (entries.length === 0) return;
+      setResolvedAvatars((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, url] of entries) {
+          if (next[id] !== url) {
+            next[id] = url;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [missingKey, allVisible]);
+
+  if (allVisible.length === 0) {
     return null;
   }
 
-  const openEntity = (entity: EntityRef) => {
-    pushRoute({ view: 'entity-detail', entity });
+  const openEntity = (entity: EntityRef, enrichedAvatar?: string) => {
+    pushRoute({
+      view: 'entity-detail',
+      entity:
+        enrichedAvatar && !entity.avatarUrl
+          ? { ...entity, avatarUrl: enrichedAvatar }
+          : entity,
+    });
   };
 
-  const hasCharacterPortraits = dedupedCharacters.some((c) => Boolean(c.avatarUrl));
-
-  return (
-    <div className="divide-y divide-white/[0.06]">
-      {dedupedCharacters.length > 0 && (
-        <section className="py-3.5" aria-label="Characters">
-          <div className="flex items-center justify-between gap-2 mb-2.5">
-            <div className="flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-ink-dim shrink-0" />
-              <h2 className="font-display font-bold text-[15px] text-ink">Characters</h2>
-            </div>
-            <span className="text-[11px] text-ink-faint tabular-nums">
-              {dedupedCharacters.length}
-            </span>
+  const renderSection = (
+    title: string,
+    Icon: LucideIcon,
+    items: EntityRef[]
+  ) => {
+    if (items.length === 0) return null;
+    return (
+      <section className="py-3.5" aria-label={title}>
+        <div className="flex items-center justify-between gap-2 mb-2.5">
+          <div className="flex items-center gap-1.5">
+            <Icon className="w-3.5 h-3.5 text-ink-dim shrink-0" />
+            <h2 className="font-display font-bold text-[15px] text-ink">{title}</h2>
           </div>
+          <span className="text-[11px] text-ink-faint tabular-nums">{items.length}</span>
+        </div>
 
-          {hasCharacterPortraits ? (
-            <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
-              {dedupedCharacters.map((ch) => (
-                <button
-                  key={ch.canonicalId}
-                  type="button"
-                  onClick={() => openEntity(ch)}
-                  className="w-[88px] sm:w-[96px] shrink-0 text-left group"
-                >
-                  <div className="aspect-[3/4] rounded-xl overflow-hidden bg-surface border border-white/[0.07] group-hover:border-brand/50 transition-colors flex items-center justify-center">
-                    {ch.avatarUrl ? (
-                      <MediaImage
-                        src={ch.avatarUrl}
-                        alt={ch.name}
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
-                      />
-                    ) : (
-                      <span className="text-sm font-bold text-ink-dim">
-                        {getInitials(ch.name)}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs font-semibold text-ink group-hover:text-brand truncate mt-1.5 transition-colors">
-                    {ch.name}
-                  </p>
-                  {ch.role && (
-                    <p className="text-[10px] uppercase tracking-wider text-ink-faint truncate">
-                      {ch.role}
-                    </p>
-                  )}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 flex-wrap">
-              {dedupedCharacters.map((ch) => (
-                <button
-                  key={ch.canonicalId}
-                  type="button"
-                  onClick={() => openEntity(ch)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-surface border border-white/[0.08] hover:border-brand/50 text-xs font-medium text-ink transition-colors group"
-                >
-                  <User className="w-3 h-3 text-ink-dim group-hover:text-brand transition-colors shrink-0" />
-                  <span className="truncate max-w-[170px]">{ch.name}</span>
-                  <ChevronRight className="w-3 h-3 text-ink-faint group-hover:text-ink shrink-0" />
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
+        <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
+          {items.map((item) => {
+            const avatar = item.avatarUrl || resolvedAvatars[item.canonicalId];
+            const isLogo = avatar ? isStudioLogoCard(item, avatar) : false;
 
-      {dedupedCast.length > 0 && (
-        <section className="py-3.5" aria-label="Cast">
-          <div className="flex items-center justify-between gap-2 mb-2.5">
-            <div className="flex items-center gap-1.5">
-              <Clapperboard className="w-3.5 h-3.5 text-ink-dim shrink-0" />
-              <h2 className="font-display font-bold text-[15px] text-ink">Cast</h2>
-            </div>
-            <span className="text-[11px] text-ink-faint tabular-nums">{dedupedCast.length}</span>
-          </div>
-
-          <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
-            {dedupedCast.map((c) => (
+            return (
               <button
-                key={c.canonicalId}
+                key={item.canonicalId}
                 type="button"
-                onClick={() => openEntity(c)}
-                className="w-[96px] sm:w-[104px] shrink-0 text-left group"
+                onClick={() => openEntity(item, avatar)}
+                className="w-[88px] sm:w-[96px] shrink-0 text-left group"
               >
-                <div className="aspect-[3/4] rounded-xl overflow-hidden bg-surface border border-white/[0.07] group-hover:border-brand/50 transition-colors flex items-center justify-center">
-                  {c.avatarUrl ? (
+                <div
+                  className={`aspect-[3/4] rounded-xl overflow-hidden border border-white/[0.07] group-hover:border-brand/50 transition-colors flex items-center justify-center ${
+                    isLogo
+                      ? 'bg-white/[0.04] p-3'
+                      : 'bg-gradient-to-br from-white/[0.06] to-white/[0.02]'
+                  }`}
+                >
+                  {avatar ? (
                     <MediaImage
-                      src={c.avatarUrl}
-                      alt={c.name}
-                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                      src={avatar}
+                      alt={item.name}
+                      className={
+                        isLogo
+                          ? 'w-full h-full object-contain'
+                          : 'w-full h-full object-cover object-top group-hover:scale-[1.03] transition-transform duration-300'
+                      }
                     />
                   ) : (
-                    <span className="text-sm font-bold text-ink-dim">
-                      {getInitials(c.name)}
+                    <span className="text-sm font-bold tracking-wide text-ink-dim/80">
+                      {getInitials(item.name)}
                     </span>
                   )}
                 </div>
                 <p className="text-xs font-semibold text-ink group-hover:text-brand truncate mt-1.5 transition-colors">
-                  {c.name}
+                  {item.name}
                 </p>
-                {c.role && (
+                {item.role && (
                   <p className="text-[10px] uppercase tracking-wider text-ink-faint truncate">
-                    {c.role}
+                    {item.role}
                   </p>
                 )}
               </button>
-            ))}
-          </div>
-        </section>
-      )}
+            );
+          })}
+        </div>
+      </section>
+    );
+  };
 
-      {dedupedCreators.length > 0 && (
-        <section className="py-3.5" aria-label="Creators">
-          <div className="flex items-center justify-between gap-2 mb-2.5">
-            <div className="flex items-center gap-1.5">
-              <PenTool className="w-3.5 h-3.5 text-ink-dim shrink-0" />
-              <h2 className="font-display font-bold text-[15px] text-ink">Creators</h2>
-            </div>
-            <span className="text-[11px] text-ink-faint tabular-nums">
-              {dedupedCreators.length}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {dedupedCreators.map((cr) => (
-              <button
-                key={cr.canonicalId}
-                type="button"
-                onClick={() => openEntity(cr)}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-surface border border-white/[0.08] hover:border-brand/50 text-left transition-colors group"
-              >
-                {cr.avatarUrl ? (
-                  <div className="w-5 h-5 rounded-full overflow-hidden bg-background shrink-0">
-                    <MediaImage
-                      src={cr.avatarUrl}
-                      alt={cr.name}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                ) : (
-                  <span className="w-5 h-5 rounded-full bg-white/[0.07] text-[10px] font-bold text-ink-dim flex items-center justify-center shrink-0">
-                    {getInitials(cr.name)}
-                  </span>
-                )}
-                <span className="text-xs font-semibold text-ink group-hover:text-brand truncate max-w-[160px] transition-colors">
-                  {cr.name}
-                </span>
-                {cr.role && (
-                  <span className="text-[10.5px] text-ink-faint shrink-0">· {cr.role}</span>
-                )}
-                <ChevronRight className="w-3 h-3 text-ink-faint group-hover:text-ink shrink-0" />
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+  return (
+    <div className="divide-y divide-white/[0.06]">
+      {renderSection('Characters', Sparkles, dedupedCharacters)}
+      {renderSection('Cast', Clapperboard, dedupedCast)}
+      {renderSection('Creators', PenTool, dedupedCreators)}
     </div>
   );
 }

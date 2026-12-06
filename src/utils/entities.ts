@@ -219,6 +219,15 @@ export function splitCreatorNames(raw?: string): string[] {
   return out;
 }
 
+const NON_ACTING_ROLE_RE =
+  /\b(stunt\s+double|stunts?|photo\s+double|body\s+double|double\s+for|stand[\s-]?in|motion\s+capture|mocap|puppeteer|assistant|uncredited\s+extra)\b/i;
+
+/** Returns true when a raw TMDB character string actually describes a stunt double or crew role. */
+export function isNonActingCreditRole(raw?: string): boolean {
+  if (!raw) return false;
+  return NON_ACTING_ROLE_RE.test(raw);
+}
+
 /** Splits TMDB character credit strings ("Barry Allen / The Flash") into clean canonical names. */
 export function splitCharacterNames(raw?: string): string[] {
   if (!raw) return [];
@@ -226,11 +235,19 @@ export function splitCharacterNames(raw?: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const p of parts) {
+    if (isNonActingCreditRole(p)) continue;
     const clean = stripEntityDisplayQualifiers(p)
-      .replace(/\s*\(uncredited\)\s*/gi, '')
+      .replace(/\s*\((?:uncredited|voice|archive footage|archive sound|credit only)\)\s*/gi, '')
       .trim();
     if (!clean || clean.length < 2) continue;
-    if (/^(self|himself|herself|narrator|additional voices?)$/i.test(clean)) continue;
+    if (isNonActingCreditRole(clean)) continue;
+    if (
+      /^(self|himself|herself|themselves|narrator|announcer|host|guest|cameo|various|extra|background|unknown|tba|unnamed|voice|additional voices?)$/i.test(
+        clean
+      )
+    ) {
+      continue;
+    }
     const norm = normalizeEntityName(clean);
     if (!norm || seen.has(norm)) continue;
     seen.add(norm);
