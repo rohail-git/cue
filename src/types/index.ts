@@ -493,6 +493,7 @@ export interface AppSettings {
   chaptersPerVolume?: number;
   detailMode?: DetailCardMode;
   cueMindIntroDismissed?: boolean;
+  cueMindCollapsed?: boolean;
   skipCatchUpPromptIds?: string[];
   tmdbApiKey: string;
 }

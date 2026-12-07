@@ -8504,6 +8504,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
             settings: {
               ...prev.settings,
               cueMindIntroDismissed: false,
+              cueMindCollapsed: false,
             },
           };
         });

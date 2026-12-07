@@ -374,6 +374,7 @@ export function QueueView() {
       {/* Cue Mind: Hidden on first boot (<5 entries); unlocks automatically at 5+ entries */}
       {tasteProfile.isUnlocked && (
         <CueMindCard
+          domainFilter={domainFilter}
           initialSide={mindSide}
           onSideChange={(s) => {
             sessionInitialMindSide = s;

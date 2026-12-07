@@ -24,6 +24,9 @@ export interface TasteAnchorTitle {
   rating?: number;
   genres: string[];
   creator?: string;
+  tmdbId?: number;
+  cast?: string[];
+  year?: number;
 }
 
 export interface CueTasteProfile {
@@ -37,6 +40,8 @@ export interface CueTasteProfile {
   avoidGenres: string[];
   topCreators: string[];
   creatorWeights: Record<string, number>;
+  topCast: string[];
+  castWeights: Record<string, number>;
   topMoods: PersonalMood[];
   preferredDomains: MediaDomain[];
   underexploredDomains: MediaDomain[];
@@ -55,6 +60,8 @@ export interface CueMindThought {
   domain: MediaDomain | 'all';
   actionLabel: string;
   score?: number;
+  progressPct?: number;
+  metaLine?: string;
   target?: {
     kind: 'show' | 'movie' | 'read' | 'game' | 'list';
     id: string;
@@ -91,6 +98,9 @@ const MOOD_GENRE_HINTS: Record<PersonalMood, string[]> = {
   funny: ['Comedy', 'Animation'],
 };
 
+const GENERIC_CREATOR_RE =
+  /^(author|director|creator|series|movie|feature film|tv series|television|anime|manga|comic|novel|studio|streaming|video game|pc|ps5|xbox|switch|steam deck|marvel comics|dc comics|image comics|dark horse comics|idw publishing|various|unknown|n\/a|none)$/i;
+
 function normTitle(raw: string): string {
   return (raw || '')
     .toLowerCase()
@@ -98,6 +108,22 @@ function normTitle(raw: string): string {
     .replace(/[^a-z0-9]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function normName(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/\./g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function splitCreditNames(raw?: string): string[] {
+  if (!raw) return [];
+  return raw
+    .split(/[,;&/]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 3 && !GENERIC_CREATOR_RE.test(s));
 }
 
 function getTimeContext(): {
@@ -111,26 +137,72 @@ function getTimeContext(): {
   return { greeting: 'Late-night session', windowHint: 'night' };
 }
 
-function isRecentIso(iso?: string, days = 14): boolean {
-  if (!iso) return false;
+function daysSinceIso(iso?: string): number | null {
+  if (!iso) return null;
   const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return false;
-  return Date.now() - ts <= days * 86_400_000;
+  if (Number.isNaN(ts)) return null;
+  return Math.max(0, (Date.now() - ts) / 86_400_000);
+}
+
+function isRecentIso(iso?: string, days = 14): boolean {
+  const d = daysSinceIso(iso);
+  return d !== null && d <= days;
+}
+
+function recencyMultiplier(iso?: string): number {
+  const days = daysSinceIso(iso);
+  if (days === null) return 1.0;
+  if (days <= 7) return 1.35;
+  if (days <= 30) return 1.18;
+  if (days <= 90) return 1.05;
+  return 1.0;
+}
+
+function averageRecordValues(rec?: Record<string | number, number>): number | undefined {
+  if (!rec) return undefined;
+  const vals = Object.values(rec).filter((v) => typeof v === 'number' && v > 0);
+  if (vals.length === 0) return undefined;
+  const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+  return Math.round(avg * 10) / 10;
 }
 
 function ratingSignalWeight(rating?: number): number {
   if (typeof rating !== 'number' || rating <= 0) return 0;
   if (rating >= 4.5) return 4.0;
-  if (rating >= 4.0) return 2.5;
-  if (rating >= 3.5) return 1.0;
-  if (rating <= 2.0) return -2.0;
+  if (rating >= 4.0) return 2.4;
+  if (rating >= 3.5) return 0.8;
+  if (rating <= 2.0) return -3.0;
+  if (rating <= 2.5) return -1.5;
   return 0;
 }
 
-/** Continuously computes the user's evolving taste signature from their very first logged entry. */
+function dampenWeight(raw: number, scale = 2.15): number {
+  if (raw === 0) return 0;
+  return Number((Math.sign(raw) * Math.log1p(Math.abs(raw)) * scale).toFixed(2));
+}
+
+function addWeightedEntity(
+  weightsMap: Map<string, { display: string; raw: number }>,
+  name: string | undefined,
+  weight: number
+) {
+  const clean = (name || '').trim();
+  if (!clean || GENERIC_CREATOR_RE.test(clean)) return;
+  const key = normName(clean);
+  if (!key) return;
+  const existing = weightsMap.get(key);
+  if (existing) {
+    existing.raw += weight;
+  } else {
+    weightsMap.set(key, { display: clean, raw: weight });
+  }
+}
+
+/** Continuously computes the user's evolving taste signature from their logged history & library. */
 export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
-  const genreWeights: Record<string, number> = {};
-  const creatorWeights: Record<string, number> = {};
+  const rawGenreWeights: Record<string, number> = {};
+  const creatorAccumulator = new Map<string, { display: string; raw: number }>();
+  const castAccumulator = new Map<string, { display: string; raw: number }>();
   const moodCounts = new Map<PersonalMood, number>();
   const decadeWeights = new Map<number, number>();
   const domainCounts: Record<MediaDomain, number> = { watch: 0, read: 0, play: 0 };
@@ -158,57 +230,64 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
     domain: MediaDomain;
     title: string;
     genres: string[];
-    creator?: string;
+    creators?: Array<{ name: string; factor?: number }>;
+    cast?: string[];
     year?: number;
     rating?: number;
     mood?: PersonalMood;
     weight: number;
+    activityIso?: string;
     pace?: 'quick' | 'epic';
+    tmdbId?: number;
   }) => {
     domainCounts[opts.domain] += 1;
     const cleanedGenres = cleanDisplayGenres(opts.genres);
     const rWeight = ratingSignalWeight(opts.rating);
-    const jBonus = (journalCountByMedia.get(opts.id) || 0) * 0.8;
+    const jBonus = Math.min(2.4, (journalCountByMedia.get(opts.id) || 0) * 0.8);
     const moodBonus = opts.mood
       ? opts.mood === 'loved' || opts.mood === 'mindblown'
         ? 2.0
         : 1.2
       : 0;
-    const totalW = opts.weight + rWeight + moodBonus + jBonus;
+    const recency = recencyMultiplier(opts.activityIso);
+    const baseSignal = opts.weight + rWeight + moodBonus + jBonus;
+    const totalW = baseSignal * (baseSignal > 0 ? recency : 1);
 
     for (const g of cleanedGenres) {
-      genreWeights[g] = Number(((genreWeights[g] || 0) + totalW).toFixed(2));
+      rawGenreWeights[g] = (rawGenreWeights[g] || 0) + totalW;
     }
 
     if (opts.mood) {
       moodCounts.set(opts.mood, (moodCounts.get(opts.mood) || 0) + 1);
       for (const mg of MOOD_GENRE_HINTS[opts.mood] || []) {
-        genreWeights[mg] = Number(((genreWeights[mg] || 0) + 0.6).toFixed(2));
+        rawGenreWeights[mg] = (rawGenreWeights[mg] || 0) + 0.65 * recency;
       }
     }
 
-    const cleanCreator = (opts.creator || '').trim();
-    if (
-      cleanCreator &&
-      !/^(author|studio|streaming|video game|pc|ps5|marvel comics|dc comics|image comics)$/i.test(
-        cleanCreator
-      )
-    ) {
-      creatorWeights[cleanCreator] = Number(
-        ((creatorWeights[cleanCreator] || 0) + totalW).toFixed(2)
-      );
+    let primaryCreator: string | undefined;
+    for (const c of opts.creators || []) {
+      const cleanC = (c.name || '').trim();
+      if (!cleanC || GENERIC_CREATOR_RE.test(cleanC)) continue;
+      if (!primaryCreator) primaryCreator = cleanC;
+      addWeightedEntity(creatorAccumulator, cleanC, totalW * (c.factor ?? 1.0));
+    }
+
+    if (totalW > 1.2 && opts.cast && opts.cast.length > 0) {
+      for (const actor of opts.cast.slice(0, 4)) {
+        addWeightedEntity(castAccumulator, actor, totalW * 0.55);
+      }
     }
 
     if (opts.year && opts.year >= 1950 && opts.year <= new Date().getFullYear() + 1) {
       const dec = Math.floor(opts.year / 10) * 10;
-      decadeWeights.set(dec, (decadeWeights.get(dec) || 0) + Math.max(0.5, totalW));
+      decadeWeights.set(dec, (decadeWeights.get(dec) || 0) + Math.max(0.4, totalW));
     }
 
     if (opts.pace === 'quick') quickSignals += 1;
     else if (opts.pace === 'epic') epicSignals += 1;
 
     if (
-      totalW >= 2.5 ||
+      totalW >= 2.8 ||
       (typeof opts.rating === 'number' && opts.rating >= 4) ||
       opts.mood === 'loved' ||
       opts.mood === 'mindblown'
@@ -220,7 +299,10 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
         title: opts.title,
         rating: opts.rating,
         genres: cleanedGenres,
-        creator: cleanCreator || undefined,
+        creator: primaryCreator,
+        tmdbId: opts.tmdbId,
+        cast: opts.cast?.slice(0, 3),
+        year: opts.year,
         weight: totalW,
       });
     }
@@ -232,23 +314,37 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
     if (!s || !prog?.bookmarked) continue;
     trackedTitlesCount += 1;
     const st = getShowStats(s, prog);
+    const effRating =
+      prog.rating ??
+      averageRecordValues(prog.seasonRatings) ??
+      averageRecordValues(prog.episodeRatings);
     let w = 1.0;
     if (st.watchedUnique > 0) w += 1.5;
     if (st.isFinished || st.isCaughtUp) w += 2.0;
-    if (st.rewatchCount > 0 && st.isFinished) w += 1.5;
-    if (isRecentIso(prog.lastWatchedAt)) w += 1.0;
+    if (st.rewatchCount > 0 && st.isFinished) w += 1.6;
+    if (isRecentIso(prog.lastWatchedAt, 14)) w += 1.0;
+
+    const creators: Array<{ name: string; factor?: number }> = [];
+    for (const c of (s.creators || []).slice(0, 3)) {
+      if (c.name) creators.push({ name: c.name, factor: 1.0 });
+    }
+    if (s.network) creators.push({ name: s.network, factor: 0.4 });
+
     addSignal({
       id: s.id,
       kind: 'show',
       domain: 'watch',
       title: s.title,
       genres: s.genres,
-      creator: s.network,
+      creators,
+      cast: (s.cast || []).map((c) => c.actor).filter(Boolean),
       year: s.year,
-      rating: prog.rating,
+      rating: effRating,
       mood: prog.mood,
       weight: w,
-      pace: (s.runtimeAvg || 42) <= 32 ? 'quick' : (s.totalEpisodes || 10) >= 30 ? 'epic' : undefined,
+      activityIso: prog.finishedAt || prog.lastWatchedAt,
+      pace: (s.runtimeAvg || 42) <= 34 ? 'quick' : (s.totalEpisodes || 10) >= 28 ? 'epic' : undefined,
+      tmdbId: s.tmdbId,
     });
   }
 
@@ -259,20 +355,25 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
     trackedTitlesCount += 1;
     let w = 1.0;
     if ((prog.watchCount || 0) > 0) w += 2.0;
-    if ((prog.watchCount || 0) > 1) w += 1.5;
-    if (isRecentIso(prog.watchedAt)) w += 1.0;
+    if ((prog.watchCount || 0) > 1) w += 1.6;
+    if (isRecentIso(prog.watchedAt, 14)) w += 1.0;
+
+    const directors = splitCreditNames(m.director).map((name) => ({ name, factor: 1.1 }));
     addSignal({
       id: m.id,
       kind: 'movie',
       domain: 'watch',
       title: m.title,
       genres: m.genres,
-      creator: m.director,
+      creators: directors,
+      cast: (m.cast || []).map((c) => c.actor).filter(Boolean),
       year: m.year,
       rating: prog.rating,
       mood: prog.mood,
       weight: w,
-      pace: m.runtime >= 145 ? 'epic' : m.runtime <= 100 ? 'quick' : undefined,
+      activityIso: prog.watchedAt,
+      pace: m.runtime >= 145 ? 'epic' : m.runtime > 0 && m.runtime <= 98 ? 'quick' : undefined,
+      tmdbId: m.tmdbId,
     });
   }
 
@@ -282,23 +383,53 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
     if (!r || !prog?.bookmarked) continue;
     trackedTitlesCount += 1;
     const st = getReadStats(r, prog);
+    const effRating = prog.rating ?? averageRecordValues(prog.unitRatings);
     let w = 1.0;
     if (st.current > 0) w += 1.5;
     if (st.isFinished || st.isCaughtUp) w += 2.0;
-    if (st.rereadCount > 1) w += 1.5;
-    if (isRecentIso(prog.lastReadAt)) w += 1.0;
+    if (st.rereadCount > 1) w += 1.6;
+    if (isRecentIso(prog.lastReadAt, 14)) w += 1.0;
+
+    const creators: Array<{ name: string; factor?: number }> = [];
+    for (const cName of splitCreditNames(r.creator)) {
+      creators.push({ name: cName, factor: 1.0 });
+    }
+    if (r.comicPublisher && normName(r.comicPublisher) !== normName(r.creator)) {
+      creators.push({ name: r.comicPublisher, factor: 0.35 });
+    }
+    // Extract recurring writers/artists from cached issue credits
+    const issueCredSeen = new Set<string>();
+    for (const meta of Object.values(r.issueDetails || {})) {
+      for (const field of [meta.writers, meta.artists]) {
+        for (const n of splitCreditNames(field)) {
+          const nk = normName(n);
+          if (!issueCredSeen.has(nk) && issueCredSeen.size < 4) {
+            issueCredSeen.add(nk);
+            creators.push({ name: n, factor: 0.65 });
+          }
+        }
+      }
+      if (issueCredSeen.size >= 4) break;
+    }
+
     addSignal({
       id: r.id,
       kind: 'read',
       domain: 'read',
       title: r.title,
       genres: r.genres,
-      creator: r.comicPublisher || r.creator,
+      creators,
       year: r.year,
-      rating: prog.rating,
+      rating: effRating,
       mood: prog.mood,
       weight: w,
-      pace: r.unit === 'issues' || r.format === 'manga' ? 'quick' : r.totalUnits >= 25 ? 'epic' : undefined,
+      activityIso: prog.finishedAt || prog.lastReadAt,
+      pace:
+        r.unit === 'issues' || r.format === 'manga'
+          ? 'quick'
+          : r.totalUnits >= 25
+            ? 'epic'
+            : undefined,
     });
   }
 
@@ -307,38 +438,78 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
     const prog = state.gameProgress[id];
     if (!g || !prog?.bookmarked) continue;
     trackedTitlesCount += 1;
+    const effRating = prog.rating ?? averageRecordValues(prog.chapterRatings);
     let w = 1.0;
-    if (prog.status === 'dropped') w -= 1.0;
+    if (prog.status === 'dropped') w -= 2.2;
     else if (prog.status === 'playing' || (prog.hoursPlayed || 0) > 0) w += 1.5;
     if (prog.status === 'completed') w += 2.0;
-    if (prog.platinum || (prog.playthroughCount || 0) > 1) w += 1.5;
-    if (isRecentIso(prog.lastPlayedAt)) w += 1.0;
+    if (prog.platinum || (prog.playthroughCount || 0) > 1) w += 1.6;
+    if (isRecentIso(prog.lastPlayedAt, 14)) w += 1.0;
+
+    const creators: Array<{ name: string; factor?: number }> = [];
+    for (const dev of splitCreditNames(g.developer)) {
+      creators.push({ name: dev, factor: 1.0 });
+    }
+    if (g.franchise && normName(g.franchise) !== normName(g.developer)) {
+      creators.push({ name: g.franchise, factor: 0.85 });
+    }
+
     addSignal({
       id: g.id,
       kind: 'game',
       domain: 'play',
       title: g.title,
       genres: g.genres,
-      creator: g.franchise || g.developer,
+      creators,
       year: g.year,
-      rating: prog.rating,
+      rating: effRating,
       mood: prog.mood,
       weight: w,
-      pace: (prog.hoursPlayed || 0) >= 40 ? 'epic' : (prog.hoursPlayed || 0) <= 10 ? 'quick' : undefined,
+      activityIso: prog.finishedAt || prog.lastPlayedAt,
+      pace: (prog.hoursPlayed || 0) >= 35 ? 'epic' : (prog.hoursPlayed || 0) <= 10 ? 'quick' : undefined,
     });
   }
 
-  // Incorporate live skip/dismiss feedback immediately
+  // Incorporate live skip/dismiss feedback immediately with clear signal weight
   for (const [g, count] of Object.entries(state.mindFeedback?.dismissedGenres || {})) {
-    genreWeights[g] = Number(((genreWeights[g] || 0) - count * 0.75).toFixed(2));
+    rawGenreWeights[g] = (rawGenreWeights[g] || 0) - count * 1.25;
+  }
+
+  // Log-dampen genre, creator, and cast weights so high-volume counts don't saturate scoring
+  const genreWeights: Record<string, number> = {};
+  for (const [g, raw] of Object.entries(rawGenreWeights)) {
+    const d = dampenWeight(raw, 2.15);
+    if (d !== 0) genreWeights[g] = d;
+  }
+
+  const creatorWeights: Record<string, number> = {};
+  for (const { display, raw } of creatorAccumulator.values()) {
+    const d = dampenWeight(raw, 1.85);
+    if (d !== 0) creatorWeights[display] = d;
+  }
+
+  const castWeights: Record<string, number> = {};
+  for (const { display, raw } of castAccumulator.values()) {
+    const d = dampenWeight(raw, 1.65);
+    if (d !== 0) castWeights[display] = d;
   }
 
   const sortedGenres = Object.entries(genreWeights).sort((a, b) => b[1] - a[1]);
-  const topGenres = sortedGenres.filter(([, w]) => w > 0).slice(0, 6).map(([g]) => g);
-  const avoidGenres = sortedGenres.filter(([, w]) => w < 0).slice(0, 4).map(([g]) => g);
+  const topGenres = sortedGenres.filter(([, w]) => w > 0.5).slice(0, 6).map(([g]) => g);
+  const avoidGenres = sortedGenres
+    .filter(([, w]) => w < -0.5)
+    .sort((a, b) => a[1] - b[1])
+    .slice(0, 4)
+    .map(([g]) => g);
 
   const topCreators = Object.entries(creatorWeights)
-    .filter(([, w]) => w > 1.5)
+    .filter(([, w]) => w > 1.4)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([c]) => c);
+
+  const topCast = Object.entries(castWeights)
+    .filter(([, w]) => w > 1.2)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 5)
     .map(([c]) => c);
@@ -352,7 +523,9 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
     (a, b) => domainCounts[b] - domainCounts[a]
   );
   const underexploredDomains = (['watch', 'read', 'play'] as MediaDomain[]).filter(
-    (d) => domainCounts[d] === 0 || (trackedTitlesCount >= 4 && domainCounts[d] <= Math.floor(trackedTitlesCount / 6))
+    (d) =>
+      domainCounts[d] === 0 ||
+      (trackedTitlesCount >= 4 && domainCounts[d] <= Math.floor(trackedTitlesCount / 6))
   );
 
   const sortedDecades = Array.from(decadeWeights.entries()).sort((a, b) => b[1] - a[1]);
@@ -366,7 +539,7 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
         : 'balanced';
 
   anchorCandidates.sort((a, b) => b.weight - a.weight);
-  const anchorTitles: TasteAnchorTitle[] = anchorCandidates.slice(0, 6).map((a) => ({
+  const anchorTitles: TasteAnchorTitle[] = anchorCandidates.slice(0, 8).map((a) => ({
     id: a.id,
     kind: a.kind,
     domain: a.domain,
@@ -374,6 +547,9 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
     rating: a.rating,
     genres: a.genres,
     creator: a.creator,
+    tmdbId: a.tmdbId,
+    cast: a.cast,
+    year: a.year,
   }));
 
   const journalCount = (state.journalEntries || []).length;
@@ -382,7 +558,8 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
 
   const summaryParts: string[] = [];
   if (topGenres.length > 0) summaryParts.push(`Loves ${topGenres.slice(0, 2).join(' & ')}`);
-  if (preferredDomains.length > 0 && domainCounts[preferredDomains[0]] > 0) {
+  if (topCreators.length > 0) summaryParts.push(`follows ${topCreators[0]}`);
+  else if (preferredDomains.length > 0 && domainCounts[preferredDomains[0]] > 0) {
     const domLabel =
       preferredDomains[0] === 'watch' ? 'Watch' : preferredDomains[0] === 'read' ? 'Read' : 'Play';
     summaryParts.push(`leans ${domLabel}`);
@@ -390,13 +567,14 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
   if (pacePreference !== 'balanced') {
     summaryParts.push(pacePreference === 'epic' ? 'prefers deep epics' : 'prefers quick sessions');
   }
+
   const summaryLine =
     learnedEntriesCount === 0
       ? 'Log your first title or note to start teaching Cue Mind your taste.'
       : summaryParts.length > 0
         ? `Learned from ${learnedEntriesCount} ${
             learnedEntriesCount === 1 ? 'entry' : 'entries'
-          }: ${summaryParts.join(' · ')}.`
+          } · ${summaryParts.join(' · ')}.`
         : `Learning from ${learnedEntriesCount} ${learnedEntriesCount === 1 ? 'entry' : 'entries'}.`;
 
   return {
@@ -410,6 +588,8 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
     avoidGenres,
     topCreators,
     creatorWeights,
+    topCast,
+    castWeights,
     topMoods,
     preferredDomains,
     underexploredDomains,
@@ -420,18 +600,99 @@ export function computeTasteProfile(state: CueStoreState): CueTasteProfile {
   };
 }
 
-function genreAffinityScore(genres: string[], taste: CueTasteProfile): number {
-  let sum = 0;
-  for (const g of cleanDisplayGenres(genres)) {
-    sum += taste.genreWeights[g] || 0;
+function buildNormalizedLookup(weights: Record<string, number>): Map<string, { display: string; w: number }> {
+  const map = new Map<string, { display: string; w: number }>();
+  for (const [k, w] of Object.entries(weights)) {
+    const nk = normName(k);
+    if (!nk) continue;
+    const prev = map.get(nk);
+    if (!prev || w > prev.w) {
+      map.set(nk, { display: k, w });
+    }
   }
-  return sum;
+  return map;
 }
 
-/** Computes Continue recommendations and overall Mind snapshot. */
-export function computeCueMind(state: CueStoreState, intent: MindIntent = 'auto'): CueMindSnapshot {
+function computeItemAffinity(
+  genres: string[],
+  creatorNames: string[],
+  castNames: string[],
+  taste: CueTasteProfile,
+  creatorLookup: Map<string, { display: string; w: number }>,
+  castLookup: Map<string, { display: string; w: number }>
+): {
+  score: number;
+  matchedGenres: string[];
+  matchedCreator?: string;
+  matchedActor?: string;
+} {
+  const cleaned = cleanDisplayGenres(genres);
+  let genreSum = 0;
+  const matchedPairs: Array<{ g: string; w: number }> = [];
+  for (const g of cleaned) {
+    const gw = taste.genreWeights[g] || 0;
+    genreSum += gw;
+    if (gw > 1.2) matchedPairs.push({ g, w: gw });
+  }
+  matchedPairs.sort((a, b) => b.w - a.w);
+  const matchedGenres = matchedPairs.slice(0, 2).map((x) => x.g);
+
+  const normalizedGenre =
+    cleaned.length > 0 ? genreSum / Math.sqrt(cleaned.length) : 0;
+  const clampedGenre = Math.max(-5, Math.min(8, normalizedGenre * 0.65));
+
+  let matchedCreator: string | undefined;
+  let bestCreatorW = 0;
+  for (const c of creatorNames) {
+    for (const part of splitCreditNames(c)) {
+      const hit = creatorLookup.get(normName(part));
+      if (hit && hit.w > bestCreatorW) {
+        bestCreatorW = hit.w;
+        matchedCreator = hit.display;
+      }
+    }
+  }
+  const creatorBoost = Math.max(0, Math.min(4.5, bestCreatorW * 0.55));
+
+  let matchedActor: string | undefined;
+  let bestActorW = 0;
+  for (const a of castNames) {
+    const hit = castLookup.get(normName(a));
+    if (hit && hit.w > bestActorW) {
+      bestActorW = hit.w;
+      matchedActor = hit.display;
+    }
+  }
+  const actorBoost = Math.max(0, Math.min(3.5, bestActorW * 0.5));
+
+  return {
+    score: clampedGenre + creatorBoost + actorBoost,
+    matchedGenres,
+    matchedCreator,
+    matchedActor,
+  };
+}
+
+function formatIdleWindow(days: number): string {
+  if (days >= 30) {
+    const mo = Math.round(days / 30);
+    return `${mo}mo ago`;
+  }
+  const wk = Math.max(1, Math.round(days / 7));
+  return `${wk}w ago`;
+}
+
+/** Computes Continue recommendations and overall Mind snapshot (maintenance-free recommendation slots). */
+export function computeCueMind(
+  state: CueStoreState,
+  intent: MindIntent = 'auto',
+  domainFilter: 'all' | MediaDomain = 'all'
+): CueMindSnapshot {
   const { greeting, windowHint } = getTimeContext();
   const taste = computeTasteProfile(state);
+  const creatorLookup = buildNormalizedLookup(taste.creatorWeights);
+  const castLookup = buildNormalizedLookup(taste.castWeights);
+
   const candidates: CueMindThought[] = [];
 
   let brokenCoverCount = 0;
@@ -452,38 +713,87 @@ export function computeCueMind(state: CueStoreState, intent: MindIntent = 'auto'
     if (st.watchedUnique > 0) activeWatch += 1;
 
     const remainingEps = Math.max(0, (st.airedEpisodes || st.totalEpisodes) - st.watchedUnique);
+    const pct = Math.round(st.airedProgressRatio * 100);
     const nextCode = formatEpisodeCode(st.nextEpisode.season, st.nextEpisode.number);
-    const affinity = genreAffinityScore(show.genres, taste) * 0.4 + (isRecentIso(prog.lastWatchedAt, 7) ? 3 : 0);
+    const runtime = show.runtimeAvg || 38;
+    const daysIdle = daysSinceIso(prog.lastWatchedAt);
+    const isNearFinish =
+      st.airedProgressRatio >= 0.7 || (st.watchedUnique > 0 && remainingEps > 0 && remainingEps <= 3);
+    const isQuick = runtime <= 34;
+    const isStalled = st.watchedUnique > 0 && !isNearFinish && daysIdle !== null && daysIdle >= 14;
+    const isHotStreak = st.watchedUnique > 0 && daysIdle !== null && daysIdle <= 7;
 
-    if (st.airedProgressRatio >= 0.7 || (remainingEps > 0 && remainingEps <= 3)) {
-      candidates.push({
-        id: `finish-show-${show.id}`,
-        intent: 'finish',
-        tag: 'Almost done',
-        headline: `Finish ${show.title}`,
-        reason: `Only ${remainingEps} ${remainingEps === 1 ? 'episode' : 'episodes'} left (${Math.round(
-          st.airedProgressRatio * 100
-        )}% complete) · ${nextCode}.`,
-        domain: 'watch',
-        actionLabel: `Open ${show.title}`,
-        score: 8 + affinity + (1 - remainingEps / 10),
-        target: { kind: 'show', id: show.id, title: show.title, posterUrl: show.posterUrl },
-      });
-    } else if ((show.runtimeAvg || 42) <= 32 || st.nextEpisode) {
-      candidates.push({
-        id: `quick-show-${show.id}`,
-        intent: 'quick',
-        tag: windowHint === 'evening' ? 'Evening episode' : 'Quick watch',
-        headline: `Queue ${show.title} ${nextCode}`,
-        reason: `${show.runtimeAvg || 35}m runtime fits cleanly right now${
-          st.nextEpisode?.title ? ` — "${st.nextEpisode.title}".` : '.'
-        }`,
-        domain: 'watch',
-        actionLabel: 'Watch next',
-        score: (st.watchedUnique > 0 ? 5 : 2) + affinity + (windowHint === 'evening' ? 1.5 : 0),
-        target: { kind: 'show', id: show.id, title: show.title, posterUrl: show.posterUrl },
-      });
+    const aff = computeItemAffinity(
+      show.genres,
+      [...(show.creators || []).map((c) => c.name), show.network || ''],
+      (show.cast || []).map((c) => c.actor),
+      taste,
+      creatorLookup,
+      castLookup
+    );
+
+    const thoughtIntent: Exclude<MindIntent, 'auto'> = isNearFinish
+      ? 'finish'
+      : isQuick
+        ? 'quick'
+        : 'deep';
+
+    let score = aff.score * 0.7;
+    let tag = '';
+    let headline = '';
+    let reason = '';
+
+    if (isNearFinish) {
+      score += 10.5 + (1 - Math.min(9, remainingEps) / 10) * 2.5 + (isHotStreak ? 1.5 : 0);
+      tag = 'Almost done';
+      headline = `Finish ${show.title}`;
+      reason = `${remainingEps} ${remainingEps === 1 ? 'episode' : 'episodes'} left (${pct}%) · ${nextCode}${
+        st.nextEpisode.title ? ` "${st.nextEpisode.title}"` : ''
+      }`;
+    } else if (isStalled && daysIdle !== null) {
+      score += 6.2 + (pct >= 25 ? 1.4 : 0);
+      tag = 'Pick back up';
+      headline = `Resume ${show.title} · ${nextCode}`;
+      reason = `Paused ${formatIdleWindow(daysIdle)} at ${pct}% · ${runtime}m next episode${
+        aff.matchedGenres[0] ? ` · ${aff.matchedGenres[0]}` : ''
+      }`;
+    } else if (isHotStreak) {
+      score += 7.8 + (isQuick && windowHint === 'morning' ? 1.2 : 0) + (!isQuick && (windowHint === 'evening' || windowHint === 'night') ? 1.4 : 0);
+      tag = 'Active streak';
+      headline = `${show.title} · ${nextCode}`;
+      reason = `${runtime}m${st.nextEpisode.title ? ` — "${st.nextEpisode.title}"` : ''}${
+        aff.matchedCreator
+          ? ` · ${aff.matchedCreator}`
+          : aff.matchedGenres.length > 0
+            ? ` · ${aff.matchedGenres.join(' & ')}`
+            : ''
+      }`;
+    } else {
+      score += (st.watchedUnique > 0 ? 5.2 : 2.8) + (isQuick ? 0.6 : 0);
+      tag = isQuick ? (windowHint === 'evening' ? 'Evening episode' : 'Quick watch') : 'Series session';
+      headline = `Start ${show.title} · ${nextCode}`;
+      reason = `${runtime}m episode${
+        aff.matchedActor
+          ? ` · featuring ${aff.matchedActor}`
+          : aff.matchedGenres.length > 0
+            ? ` · fits your ${aff.matchedGenres.join(' & ')} taste`
+            : ' waiting in queue'
+      }`;
     }
+
+    candidates.push({
+      id: `${thoughtIntent}-show-${show.id}`,
+      intent: thoughtIntent,
+      tag,
+      headline,
+      reason,
+      domain: 'watch',
+      actionLabel: isNearFinish ? 'Finish now' : 'Watch next',
+      score,
+      progressPct: pct,
+      metaLine: `${nextCode} · ${runtime}m`,
+      target: { kind: 'show', id: show.id, title: show.title, posterUrl: show.posterUrl },
+    });
   }
 
   // Scan Movies
@@ -495,16 +805,40 @@ export function computeCueMind(state: CueStoreState, intent: MindIntent = 'auto'
     if ((prog.watchCount || 0) > 0) continue;
     if (!isMovieReleased(m)) continue;
     activeWatch += 1;
-    const affinity = genreAffinityScore(m.genres, taste) * 0.4;
+
+    const aff = computeItemAffinity(
+      m.genres,
+      [m.director],
+      (m.cast || []).map((c) => c.actor),
+      taste,
+      creatorLookup,
+      castLookup
+    );
+
+    const isShortFilm = m.runtime > 0 && m.runtime <= 98;
+    const thoughtIntent: Exclude<MindIntent, 'auto'> = isShortFilm ? 'quick' : 'deep';
+    const timeBonus = windowHint === 'evening' || windowHint === 'night' ? 4.8 : 2.2;
+    const score = 3.2 + timeBonus + aff.score * 0.75;
+
+    const cleanDirector = m.director && !GENERIC_CREATOR_RE.test(m.director.trim()) ? m.director.trim() : '';
+    const highlight = aff.matchedCreator
+      ? `Directed by ${aff.matchedCreator}`
+      : aff.matchedActor
+        ? `Starring ${aff.matchedActor}`
+        : aff.matchedGenres.length > 0
+          ? `Matches ${aff.matchedGenres.join(' & ')}`
+          : cleanDirector;
+
     candidates.push({
-      id: `deep-movie-${m.id}`,
-      intent: 'deep',
-      tag: windowHint === 'evening' || windowHint === 'night' ? 'Feature night' : 'Watchlist pick',
+      id: `${thoughtIntent}-movie-${m.id}`,
+      intent: thoughtIntent,
+      tag: isShortFilm ? 'Quick feature' : windowHint === 'evening' || windowHint === 'night' ? 'Feature night' : 'Watchlist film',
       headline: `Watch ${m.title}`,
-      reason: `${m.year} · ${m.runtime} min feature waiting in your Watchlist.`,
+      reason: `${m.year} · ${m.runtime}m${highlight ? ` · ${highlight}` : ''}`,
       domain: 'watch',
-      actionLabel: 'View film',
-      score: (windowHint === 'evening' || windowHint === 'night' ? 6 : 3) + affinity,
+      actionLabel: 'Open film',
+      score,
+      metaLine: `${m.year} · ${m.runtime}m`,
       target: { kind: 'movie', id: m.id, title: m.title, posterUrl: m.posterUrl },
     });
   }
@@ -525,51 +859,97 @@ export function computeCueMind(state: CueStoreState, intent: MindIntent = 'auto'
     ) {
       staleComicCount += 1;
     }
+
     const st = getReadStats(r, prog);
     if (st.isFinished || st.isCaughtUp || st.nextReleasedUnit === null) continue;
     if (st.current > 0) activeRead += 1;
-    const rem = Math.max(0, st.releasedTotal - st.current);
-    const affinity = genreAffinityScore(r.genres, taste) * 0.4 + (isRecentIso(prog.lastReadAt, 7) ? 3 : 0);
 
-    if (st.releasedRatio >= 0.68 || (rem > 0 && rem <= 4)) {
-      candidates.push({
-        id: `finish-read-${r.id}`,
-        intent: 'finish',
-        tag: 'Nearly complete',
-        headline: `Wrap up ${r.title}`,
-        reason: `${rem} ${rem === 1 ? st.unitSingular : st.unitLabel} left (${Math.round(
-          st.releasedRatio * 100
-        )}%) · next up is ${st.nextUnitShort}.`,
-        domain: 'read',
-        actionLabel: 'Continue reading',
-        score: 8 + affinity,
-        target: { kind: 'read', id: r.id, title: r.title, posterUrl: cover },
-      });
-    } else if (r.unit === 'issues' || r.format === 'manga') {
-      candidates.push({
-        id: `quick-read-${r.id}`,
-        intent: 'quick',
-        tag: windowHint === 'morning' ? 'Coffee read' : '10 min read',
-        headline: `Read ${r.title} (${st.nextUnitShort})`,
-        reason: `Bite-sized ${r.format} progress (${st.current}/${st.releasedTotal} ${st.unitLabel}).`,
-        domain: 'read',
-        actionLabel: 'Log next',
-        score: (st.current > 0 ? 5.5 : 2.5) + affinity + (windowHint === 'morning' ? 1.5 : 0),
-        target: { kind: 'read', id: r.id, title: r.title, posterUrl: cover },
-      });
-    } else {
-      candidates.push({
-        id: `deep-read-${r.id}`,
-        intent: 'deep',
-        tag: 'Book session',
-        headline: `Dive into ${r.title}`,
-        reason: `${r.creator} · ${st.current}/${st.total} chapters logged.`,
-        domain: 'read',
-        actionLabel: 'Open book',
-        score: (st.current > 0 ? 4.5 : 2) + affinity,
-        target: { kind: 'read', id: r.id, title: r.title, posterUrl: cover },
-      });
+    const rem = Math.max(0, st.releasedTotal - st.current);
+    const pct = Math.round(st.releasedRatio * 100);
+    const daysIdle = daysSinceIso(prog.lastReadAt);
+    const isNearFinish = st.releasedRatio >= 0.68 || (st.current > 0 && rem > 0 && rem <= 4);
+    const isQuick = r.unit === 'issues' || r.format === 'manga';
+    const isStalled = st.current > 0 && !isNearFinish && daysIdle !== null && daysIdle >= 14;
+    const isHotStreak = st.current > 0 && daysIdle !== null && daysIdle <= 7;
+
+    const issueCredits: string[] = [];
+    for (const meta of Object.values(r.issueDetails || {}).slice(0, 6)) {
+      if (meta.writers) issueCredits.push(meta.writers);
     }
+
+    const aff = computeItemAffinity(
+      r.genres,
+      [r.creator, r.comicPublisher || '', ...issueCredits],
+      [],
+      taste,
+      creatorLookup,
+      castLookup
+    );
+
+    const thoughtIntent: Exclude<MindIntent, 'auto'> = isNearFinish
+      ? 'finish'
+      : isQuick
+        ? 'quick'
+        : 'deep';
+
+    let score = aff.score * 0.7;
+    let tag = '';
+    let headline = '';
+    let reason = '';
+
+    const nextIssueTitle =
+      r.format === 'comic' && st.nextUnit
+        ? r.issueDetails?.[st.nextUnit]?.title
+        : undefined;
+
+    if (isNearFinish) {
+      score += 10.2 + (1 - Math.min(9, rem) / 10) * 2.2 + (isHotStreak ? 1.5 : 0);
+      tag = 'Nearly complete';
+      headline = `Wrap up ${r.title}`;
+      reason = `${rem} ${rem === 1 ? st.unitSingular : st.unitLabel} left (${pct}%) · up next ${st.nextUnitShort}`;
+    } else if (isStalled && daysIdle !== null) {
+      score += 6.4 + (pct >= 20 ? 1.2 : 0);
+      tag = 'Pick back up';
+      headline = `Resume ${r.title} (${st.nextUnitShort})`;
+      reason = `Last read ${formatIdleWindow(daysIdle)} at ${st.current}/${st.releasedTotal} ${st.unitLabel}${
+        aff.matchedCreator ? ` · ${aff.matchedCreator}` : ''
+      }`;
+    } else if (isHotStreak) {
+      score += 7.6 + (isQuick && windowHint === 'morning' ? 2.0 : 0);
+      tag = isQuick ? 'Reading streak' : 'Active book';
+      headline = `Read ${r.title} · ${st.nextUnitShort}`;
+      reason = `${st.current}/${st.releasedTotal} ${st.unitLabel}${
+        nextIssueTitle ? ` — "${nextIssueTitle}"` : ''
+      }${aff.matchedCreator ? ` · ${aff.matchedCreator}` : ''}`;
+    } else if (isQuick) {
+      score += (st.current > 0 ? 5.2 : 3.2) + (windowHint === 'morning' || windowHint === 'afternoon' ? 1.8 : 0.6);
+      tag = windowHint === 'morning' ? 'Coffee read' : '10 min read';
+      headline = `Read ${r.title} (${st.nextUnitShort})`;
+      reason = `${st.current}/${st.releasedTotal} ${st.unitLabel} · ${
+        aff.matchedCreator || r.comicPublisher || r.creator
+      }`;
+    } else {
+      score += (st.current > 0 ? 4.8 : 2.8) + (windowHint === 'evening' || windowHint === 'night' ? 1.8 : 0.6);
+      tag = 'Book session';
+      headline = `Read ${r.title}`;
+      reason = `${r.creator} · ${st.current}/${st.releasedTotal} ${st.unitLabel}${
+        aff.matchedGenres[0] ? ` · ${aff.matchedGenres[0]}` : ''
+      }`;
+    }
+
+    candidates.push({
+      id: `${thoughtIntent}-read-${r.id}`,
+      intent: thoughtIntent,
+      tag,
+      headline,
+      reason,
+      domain: 'read',
+      actionLabel: st.current > 0 ? 'Continue' : 'Start reading',
+      score,
+      progressPct: pct,
+      metaLine: `${st.nextUnitShort} · ${st.current}/${st.releasedTotal}`,
+      target: { kind: 'read', id: r.id, title: r.title, posterUrl: cover },
+    });
   }
 
   // Scan Play items
@@ -581,76 +961,95 @@ export function computeCueMind(state: CueStoreState, intent: MindIntent = 'auto'
     if (prog.status === 'completed' || prog.status === 'dropped') continue;
     if (prog.status === 'playing' || (prog.hoursPlayed || 0) > 0) activePlay += 1;
 
-    const pct = prog.completionPct || 0;
-    const affinity = genreAffinityScore(g.genres, taste) * 0.4 + (isRecentIso(prog.lastPlayedAt, 7) ? 3 : 0);
-    if (pct >= 65) {
-      candidates.push({
-        id: `finish-game-${g.id}`,
-        intent: 'finish',
-        tag: 'Final stretch',
-        headline: `Beat ${g.title}`,
-        reason: `You're already at ${pct}% (${prog.hoursPlayed || 0}h on ${prog.platform}).`,
-        domain: 'play',
-        actionLabel: 'Resume run',
-        score: 8.5 + affinity,
-        target: { kind: 'game', id: g.id, title: g.title, posterUrl: g.coverUrl },
-      });
+    const totalChap = g.totalChapters || 0;
+    const curChap = prog.currentChapter || 0;
+    const pct = totalChap > 0 ? Math.round((curChap / totalChap) * 100) : prog.completionPct || 0;
+    const remChap = totalChap > 0 ? Math.max(0, totalChap - curChap) : 99;
+    const daysIdle = daysSinceIso(prog.lastPlayedAt);
+    const isNearFinish = pct >= 65 || (totalChap > 0 && curChap > 0 && remChap <= 2);
+    const isStalled = (prog.status === 'playing' || pct > 10) && !isNearFinish && daysIdle !== null && daysIdle >= 14;
+    const isHotStreak = prog.status === 'playing' && daysIdle !== null && daysIdle <= 7;
+
+    const aff = computeItemAffinity(
+      g.genres,
+      [g.developer, g.franchise || ''],
+      [],
+      taste,
+      creatorLookup,
+      castLookup
+    );
+
+    const unitLabel = g.chapterUnit || 'chapters';
+    const progressSuffix = totalChap
+      ? `${curChap}/${totalChap} ${unitLabel}`
+      : `${prog.hoursPlayed || 0}h · ${pct}%`;
+
+    const thoughtIntent: Exclude<MindIntent, 'auto'> = isNearFinish ? 'finish' : 'deep';
+    let score = aff.score * 0.7;
+    let tag = '';
+    let headline = '';
+    let reason = '';
+
+    if (isNearFinish) {
+      score += 10.4 + (pct / 100) * 2.0;
+      tag = 'Final stretch';
+      headline = `Beat ${g.title}`;
+      reason = `${pct}% complete on ${prog.platform} (${progressSuffix})`;
+    } else if (isStalled && daysIdle !== null) {
+      score += 6.3 + (pct >= 20 ? 1.2 : 0);
+      tag = 'Pick back up';
+      headline = `Return to ${g.title}`;
+      reason = `Paused ${formatIdleWindow(daysIdle)} · ${prog.platform} (${progressSuffix})`;
+    } else if (isHotStreak || prog.status === 'playing') {
+      score += 7.4 + (windowHint === 'evening' || windowHint === 'night' ? 1.6 : 0.4);
+      tag = 'Active campaign';
+      headline = `Continue ${g.title}`;
+      reason = `${prog.platform} · ${progressSuffix}${
+        aff.matchedCreator ? ` · ${aff.matchedCreator}` : ''
+      }`;
     } else {
-      const topMatchGenre = cleanDisplayGenres(g.genres).find((gn) => (taste.genreWeights[gn] || 0) >= 3);
-      candidates.push({
-        id: `deep-game-${g.id}`,
-        intent: 'deep',
-        tag: prog.status === 'playing' ? 'Active campaign' : topMatchGenre ? `Matches ${topMatchGenre}` : 'Backlog pick',
-        headline: `${prog.status === 'playing' ? 'Continue' : 'Start'} ${g.title}`,
-        reason: `${prog.platform} · ${prog.hoursPlayed || 0}h played${
-          g.totalChapters ? ` · ${prog.currentChapter || 0}/${g.totalChapters} ${g.chapterUnit || 'chapters'}` : ''
-        }.`,
-        domain: 'play',
-        actionLabel: 'Open game',
-        score: (prog.status === 'playing' ? 6 : 2.5) + affinity,
-        target: { kind: 'game', id: g.id, title: g.title, posterUrl: g.coverUrl },
-      });
+      score += 3.2;
+      tag = aff.matchedGenres[0] ? `Matches ${aff.matchedGenres[0]}` : 'Backlog pick';
+      headline = `Start ${g.title}`;
+      reason = `${prog.platform} · ${g.developer}${
+        aff.matchedGenres.length > 0 ? ` · ${aff.matchedGenres.join(' & ')}` : ''
+      }`;
     }
-  }
 
-  // Active custom runs check
-  for (const list of state.lists || []) {
-    const ev = evaluateCustomListProgress(list, state);
-    if (ev.totalItems > 0 && ev.completedItems < ev.totalItems && ev.nextItem) {
-      candidates.push({
-        id: `finish-list-${list.id}`,
-        intent: ev.averageRatio >= 0.6 ? 'finish' : 'deep',
-        tag: 'Run progress',
-        headline: `Advance "${list.name}"`,
-        reason: `${ev.completedItems}/${ev.totalItems} complete · Next: ${ev.nextItem.title}.`,
-        domain: 'all',
-        actionLabel: 'Open list',
-        score: 5 + ev.averageRatio * 3,
-        target: { kind: 'list', id: list.id, title: list.name },
-      });
-    }
-  }
-
-  // Self-heal suggestion placed after core picks
-  if (brokenCoverCount > 0 || staleComicCount > 0) {
     candidates.push({
-      id: 'mind-self-heal',
-      intent: 'quick',
-      tag: 'Maintenance',
-      headline: `Repair ${brokenCoverCount + staleComicCount} cached library ${
-        brokenCoverCount + staleComicCount === 1 ? 'item' : 'items'
-      }`,
-      reason:
-        brokenCoverCount > 0 && staleComicCount > 0
-          ? `${brokenCoverCount} missing cover URLs and ${staleComicCount} outdated comic caches can be auto-healed.`
-          : brokenCoverCount > 0
-            ? `${brokenCoverCount} titles have missing artwork ready for live lookup repair.`
-            : `${staleComicCount} comic caches can refresh for clean Cover A thumbnails.`,
-      domain: 'all',
-      actionLabel: 'Scan & Self-Heal',
-      score: 1.5,
-      requiresHeal: true,
+      id: `${thoughtIntent}-game-${g.id}`,
+      intent: thoughtIntent,
+      tag,
+      headline,
+      reason,
+      domain: 'play',
+      actionLabel: prog.status === 'playing' ? 'Resume run' : 'Open game',
+      score,
+      progressPct: pct,
+      metaLine: `${prog.platform} · ${progressSuffix}`,
+      target: { kind: 'game', id: g.id, title: g.title, posterUrl: g.coverUrl },
     });
+  }
+
+  // Active custom runs check (only in All view)
+  if (domainFilter === 'all') {
+    for (const list of state.lists || []) {
+      const ev = evaluateCustomListProgress(list, state);
+      if (ev.totalItems > 0 && ev.completedItems < ev.totalItems && ev.nextItem) {
+        candidates.push({
+          id: `finish-list-${list.id}`,
+          intent: ev.averageRatio >= 0.6 ? 'finish' : 'deep',
+          tag: 'Run progress',
+          headline: `Advance "${list.name}"`,
+          reason: `${ev.completedItems}/${ev.totalItems} complete · Next: ${ev.nextItem.title}`,
+          domain: 'all',
+          actionLabel: 'Open run',
+          score: 5.4 + ev.averageRatio * 3.2,
+          progressPct: Math.round(ev.averageRatio * 100),
+          target: { kind: 'list', id: list.id, title: list.name },
+        });
+      }
+    }
   }
 
   candidates.sort((a, b) => (b.score || 0) - (a.score || 0));
@@ -662,37 +1061,103 @@ export function computeCueMind(state: CueStoreState, intent: MindIntent = 'auto'
   ];
   const emptyDomains = activeBuckets.filter((b) => b.n === 0).map((b) => b.d);
   const balanceNote =
-    emptyDomains.length === 0
-      ? `Balanced momentum across Watch (${activeWatch}), Read (${activeRead}), and Play (${activePlay}).`
-      : emptyDomains.length < 3
-        ? `${emptyDomains.join(' & ')} ${emptyDomains.length === 1 ? 'is' : 'are'} quiet right now — flip to Discover or mix one in.`
-        : taste.summaryLine;
+    domainFilter !== 'all'
+      ? `${domainFilter === 'watch' ? 'Watch' : domainFilter === 'read' ? 'Read' : 'Play'} focus · ${taste.summaryLine}`
+      : emptyDomains.length === 0
+        ? `Balanced across Watch (${activeWatch}), Read (${activeRead}) & Play (${activePlay})`
+        : emptyDomains.length < 3
+          ? `${emptyDomains.join(' & ')} ${emptyDomains.length === 1 ? 'is' : 'are'} quiet — check Discover to mix one in`
+          : taste.summaryLine;
+
+  const domainCandidates =
+    domainFilter === 'all'
+      ? candidates
+      : candidates.filter((c) => c.domain === domainFilter);
 
   let filtered =
-    intent === 'auto' ? candidates : candidates.filter((c) => c.intent === intent);
+    intent === 'auto'
+      ? domainCandidates
+      : domainCandidates.filter((c) => c.intent === intent);
   if (filtered.length === 0) {
-    filtered = candidates;
+    filtered = domainCandidates;
   }
 
   const seenTargets = new Set<string>();
   const finalThoughts: CueMindThought[] = [];
-  for (const t of filtered) {
-    const key = t.target ? `${t.target.kind}:${t.target.id}` : t.id;
-    if (seenTargets.has(key)) continue;
-    seenTargets.add(key);
-    finalThoughts.push(t);
-    if (finalThoughts.length >= 6) break;
+
+  if (intent === 'auto' && domainFilter === 'all' && filtered.length > 1) {
+    // Keep top pick first, then ensure cross-domain diversity when multiple domains have candidates
+    const pool = filtered.filter((t) => {
+      const key = t.target ? `${t.target.kind}:${t.target.id}` : t.id;
+      if (seenTargets.has(key)) return false;
+      seenTargets.add(key);
+      return true;
+    });
+
+    if (pool.length > 0) {
+      finalThoughts.push(pool[0]);
+      const usedIds = new Set<string>([pool[0].id]);
+      const domainBuckets: Record<MediaDomain, CueMindThought[]> = {
+        watch: pool.filter((p) => p.domain === 'watch' && !usedIds.has(p.id)),
+        read: pool.filter((p) => p.domain === 'read' && !usedIds.has(p.id)),
+        play: pool.filter((p) => p.domain === 'play' && !usedIds.has(p.id)),
+      };
+      const otherListItems = pool.filter((p) => p.domain === 'all' && !usedIds.has(p.id));
+      const rotateOrder: MediaDomain[] = (['watch', 'read', 'play'] as MediaDomain[]).filter(
+        (d) => d !== pool[0].domain
+      );
+      if (pool[0].domain !== 'all') rotateOrder.push(pool[0].domain);
+
+      let round = 0;
+      while (finalThoughts.length < 6) {
+        let progressed = false;
+        for (const d of rotateOrder) {
+          const cand = domainBuckets[d][round];
+          if (cand && !usedIds.has(cand.id)) {
+            finalThoughts.push(cand);
+            usedIds.add(cand.id);
+            progressed = true;
+            if (finalThoughts.length >= 6) break;
+          }
+        }
+        if (!progressed) break;
+        round += 1;
+      }
+
+      if (finalThoughts.length < 6) {
+        for (const extra of [...pool, ...otherListItems]) {
+          if (!usedIds.has(extra.id)) {
+            finalThoughts.push(extra);
+            usedIds.add(extra.id);
+            if (finalThoughts.length >= 6) break;
+          }
+        }
+      }
+    }
+  } else {
+    for (const t of filtered) {
+      const key = t.target ? `${t.target.kind}:${t.target.id}` : t.id;
+      if (seenTargets.has(key)) continue;
+      seenTargets.add(key);
+      finalThoughts.push(t);
+      if (finalThoughts.length >= 6) break;
+    }
   }
 
   if (finalThoughts.length === 0) {
+    const domName =
+      domainFilter === 'watch' ? 'Watch' : domainFilter === 'read' ? 'Read' : domainFilter === 'play' ? 'Play' : 'active';
     finalThoughts.push({
-      id: 'mind-discover-fallback',
+      id: `mind-discover-fallback-${domainFilter}`,
       intent: 'quick',
-      tag: 'Cue Mind',
-      headline: 'Active queue is clear — flip to Discover',
-      reason: 'Check out personalized Watch, Read & Play recommendations tailored to your taste.',
-      domain: 'all',
-      actionLabel: 'Browse Discover',
+      tag: domainFilter === 'all' ? 'Cue Mind' : `${domName} clear`,
+      headline:
+        domainFilter === 'all'
+          ? 'Active queue is clear — explore Discover'
+          : `Nothing queued in ${domName} — try Discover`,
+      reason: 'Switch to Discover for personalized picks tailored to your taste.',
+      domain: domainFilter,
+      actionLabel: 'Open Discover',
     });
   }
 
@@ -706,12 +1171,13 @@ export function computeCueMind(state: CueStoreState, intent: MindIntent = 'auto'
   };
 }
 
-/** Computes personalized Discover flipside recommendations combining curated & live pools. */
+/** Computes personalized Discover recommendations combining live anchor recs, live rails & curated catalog. */
 export function computeCueMindDiscover(
   state: CueStoreState,
   taste: CueTasteProfile,
   livePool: LiveSearchResult[] = [],
-  scope: DiscoverMindScope = 'all'
+  scope: DiscoverMindScope = 'all',
+  anchorRecMap?: Map<string, TasteAnchorTitle>
 ): CueMindDiscoverPick[] {
   const curatedPool = getAllCuratedDiscoverCandidates();
   const combined = [...livePool, ...curatedPool];
@@ -745,6 +1211,9 @@ export function computeCueMindDiscover(
   }
 
   const dismissedSet = new Set(state.mindFeedback?.dismissedIds || []);
+  const avoidSet = new Set(taste.avoidGenres);
+  const creatorLookup = buildNormalizedLookup(taste.creatorWeights);
+
   const moodBoostGenres = new Set<string>();
   for (const mood of taste.topMoods) {
     for (const g of MOOD_GENRE_HINTS[mood] || []) moodBoostGenres.add(g);
@@ -757,13 +1226,16 @@ export function computeCueMindDiscover(
 
   const currentYear = new Date().getFullYear();
   const seenKeys = new Set<string>();
-  const scored: Array<{ pick: CueMindDiscoverPick; rawScore: number }> = [];
+  const scored: Array<{ pick: CueMindDiscoverPick; rawScore: number; creatorKey: string }> = [];
 
   for (const item of combined) {
     if (scope !== 'all' && item.domain !== scope) continue;
     if (!item.posterUrl || !item.title) continue;
     if (ownedIds.has(item.id) || dismissedSet.has(item.id)) continue;
     if (item.year && item.year > currentYear) continue;
+
+    const fiveStarRating = item.rating > 5 ? item.rating / 2 : item.rating;
+    if (fiveStarRating > 0 && fiveStarRating < 3.1) continue;
 
     const dedupeKey = `${item.domain}:${normTitle(item.title)}`;
     if (ownedDomainTitles.has(dedupeKey) || seenKeys.has(dedupeKey)) continue;
@@ -772,21 +1244,46 @@ export function computeCueMindDiscover(
     const cleanedGenres = cleanDisplayGenres(item.genres || []);
     let score = 0;
 
-    // 1. Genre taste weights
-    let matchedGenres: string[] = [];
+    // 1. Direct collaborative anchor match (e.g. TMDB recommendations seeded from top titles)
+    const seededAnchor = anchorRecMap?.get(item.id);
+    if (seededAnchor) {
+      score += 7.5 + (seededAnchor.rating && seededAnchor.rating >= 4.5 ? 1.2 : 0);
+    }
+
+    // 2. Normalized genre affinity + negative genre aversion
+    let genreSum = 0;
+    const matchedPairs: Array<{ g: string; w: number }> = [];
+    let avoidCount = 0;
     for (const g of cleanedGenres) {
       const gw = taste.genreWeights[g] || 0;
-      score += gw;
-      if (gw > 1) matchedGenres.push(g);
+      genreSum += gw;
+      if (gw > 1.0) matchedPairs.push({ g, w: gw });
+      if (avoidSet.has(g)) avoidCount += 1;
     }
-    matchedGenres = matchedGenres.slice(0, 2);
+    matchedPairs.sort((a, b) => b.w - a.w);
+    const matchedGenres = matchedPairs.slice(0, 2).map((x) => x.g);
 
-    // 2. Creator / Studio / Publisher match
+    const normGenreScore =
+      cleanedGenres.length > 0 ? genreSum / Math.sqrt(cleanedGenres.length) : 0;
+    score += Math.max(-5, Math.min(10.5, normGenreScore * 0.72));
+    if (avoidCount > 0) score -= avoidCount * 3.2;
+
+    // 3. Creator / Studio / Author / Developer match (case-insensitive normalized)
     const candCreator = (item.director || '').trim();
-    const creatorWeight = candCreator ? taste.creatorWeights[candCreator] || 0 : 0;
-    if (creatorWeight > 1.5) score += 5.0;
+    let matchedCreatorDisplay: string | undefined;
+    let creatorWeight = 0;
+    for (const part of splitCreditNames(candCreator)) {
+      const hit = creatorLookup.get(normName(part));
+      if (hit && hit.w > creatorWeight) {
+        creatorWeight = hit.w;
+        matchedCreatorDisplay = hit.display;
+      }
+    }
+    if (creatorWeight > 1.3) {
+      score += Math.min(5.5, creatorWeight * 0.65);
+    }
 
-    // 3. Cross-media collection link to loved anchor titles
+    // 4. Cross-media collection / franchise bridge to loved anchor titles
     let collectionLink: { anchor: TasteAnchorTitle; colTitle: string } | null = null;
     const itemCols = getCollectionsForTitle(item.title, item.id);
     if (itemCols.length > 0) {
@@ -794,34 +1291,30 @@ export function computeCueMindDiscover(
         const anchorCols = anchorCollectionCache.get(anchor.id) || [];
         const shared = itemCols.find((ic) => anchorCols.some((ac) => ac.id === ic.id));
         if (shared) {
-          score += 3.5;
+          score += anchor.domain !== item.domain ? 6.5 : 5.2;
           collectionLink = { anchor, colTitle: shared.title };
           break;
         }
       }
     }
 
-    // 4. Decade affinity
+    // 5. Decade & mood alignment
     const candDecade = item.year ? Math.floor(item.year / 10) * 10 : 0;
     if (taste.preferredDecade && candDecade === taste.preferredDecade) {
-      score += 1.2;
+      score += 1.1;
     }
-
-    // 5. Mood thematic resonance
     if (cleanedGenres.some((g) => moodBoostGenres.has(g))) {
       score += 1.5;
     }
 
     // 6. Cross-media balance nudge when viewing All
     if (scope === 'all' && taste.underexploredDomains.includes(item.domain)) {
-      score += 1.4;
+      score += 1.6;
     }
 
-    // 7. Rating baseline (normalized to 5★ scale so shows/movies & read/play balance cleanly)
-    const fiveStarRating = item.rating > 5 ? item.rating / 2 : item.rating;
-    score += Math.max(0, (fiveStarRating - 3.8) * 1.4);
+    // 7. Quality baseline calibration (rewards critical favorites smoothly without drowning taste)
+    score += Math.max(-2.0, Math.min(2.8, (fiveStarRating - 3.7) * 1.8));
 
-    // Build transparent personalized explanation & tag
     const bestGenreAnchor = taste.anchorTitles.find((a) =>
       a.genres.some((ag) => cleanedGenres.includes(ag))
     );
@@ -829,18 +1322,21 @@ export function computeCueMindDiscover(
     let tag = 'For your taste';
     let reason = '';
 
-    if (collectionLink && collectionLink.anchor.domain !== item.domain) {
-      tag = 'Cross-media match';
-      reason = `Because you ${
-        collectionLink.anchor.rating && collectionLink.anchor.rating >= 4
-          ? `rated ${collectionLink.anchor.title} ${collectionLink.anchor.rating}★`
-          : `tracked ${collectionLink.anchor.title}`
-      } · ${collectionLink.colTitle}.`;
-    } else if (creatorWeight > 1.5) {
+    if (seededAnchor) {
+      tag = 'Similar pick';
+      const ratingText =
+        seededAnchor.rating && seededAnchor.rating >= 4 ? ` (${seededAnchor.rating}★)` : '';
+      reason = `Because you loved ${seededAnchor.title}${ratingText}${
+        matchedGenres.length > 0 ? ` · ${matchedGenres.join(' & ')}` : ''
+      }`;
+    } else if (collectionLink) {
+      tag = collectionLink.anchor.domain !== item.domain ? 'Cross-media' : 'Franchise link';
+      reason = `Connects to ${collectionLink.anchor.title} · ${collectionLink.colTitle}`;
+    } else if (creatorWeight > 1.3 && matchedCreatorDisplay) {
       tag = 'Same creator';
-      reason = `From ${candCreator}${
+      reason = `From ${matchedCreatorDisplay}${
         matchedGenres.length > 0 ? ` · shares ${matchedGenres.join(' & ')}` : ''
-      }.`;
+      }`;
     } else if (bestGenreAnchor && matchedGenres.length > 0) {
       tag =
         bestGenreAnchor.domain !== item.domain
@@ -849,13 +1345,13 @@ export function computeCueMindDiscover(
       reason = `Because you ${
         bestGenreAnchor.rating && bestGenreAnchor.rating >= 4
           ? `rated ${bestGenreAnchor.title} ${bestGenreAnchor.rating}★`
-          : `engaged with ${bestGenreAnchor.title}`
-      } · ${matchedGenres.join(' & ')}.`;
+          : `tracked ${bestGenreAnchor.title}`
+      } · ${matchedGenres.join(' & ')}`;
     } else if (matchedGenres.length > 0) {
       tag = `${matchedGenres[0]} pick`;
-      reason = `Matches your top genres (${matchedGenres.join(', ')})${
+      reason = `Matches your ${matchedGenres.join(' & ')} taste${
         candCreator ? ` · ${candCreator}` : ''
-      }.`;
+      }`;
     } else if (taste.underexploredDomains.includes(item.domain)) {
       tag =
         item.domain === 'watch'
@@ -863,21 +1359,26 @@ export function computeCueMindDiscover(
           : item.domain === 'read'
             ? 'Try Read'
             : 'Try Play';
-      reason = `Broadens your rotation with a ${fiveStarRating.toFixed(1)}★ standout${
+      reason = `${fiveStarRating.toFixed(1)}★ standout${
         cleanedGenres.length > 0 ? ` in ${cleanedGenres.slice(0, 2).join(' · ')}` : ''
-      }.`;
+      }`;
     } else {
-      tag = 'Top rated';
+      tag = 'Acclaimed pick';
       reason =
         cleanedGenres.length > 0
-          ? `${cleanedGenres.slice(0, 2).join(' · ')} · ${fiveStarRating.toFixed(1)}★ rated favorite.`
-          : `${fiveStarRating.toFixed(1)}★ standout worth adding to your cue.`;
+          ? `${cleanedGenres.slice(0, 2).join(' · ')} · ${fiveStarRating.toFixed(1)}★ favorite`
+          : `${fiveStarRating.toFixed(1)}★ standout worth adding`;
     }
 
-    const matchPct = Math.min(99, Math.max(76, Math.round(76 + score * 1.45)));
+    // Calibrated S-curve match percentage: meaningful spread across 68%–98%
+    const matchPct = Math.min(
+      98,
+      Math.max(68, Math.round(68 + 30 * (1 - Math.exp(-Math.max(0, score) / 11))))
+    );
 
     scored.push({
       rawScore: score,
+      creatorKey: candCreator ? normName(candCreator) : '',
       pick: {
         id: `disc-${item.kind}-${item.id}`,
         domain: item.domain,
@@ -891,8 +1392,18 @@ export function computeCueMindDiscover(
 
   scored.sort((a, b) => b.rawScore - a.rawScore);
 
+  // Enforce gentle creator/franchise variety cap (max 2 picks from same creator)
+  const creatorCaps = new Map<string, number>();
+  const diverseScored = scored.filter((s) => {
+    if (!s.creatorKey) return true;
+    const cnt = creatorCaps.get(s.creatorKey) || 0;
+    if (cnt >= 2) return false;
+    creatorCaps.set(s.creatorKey, cnt + 1);
+    return true;
+  });
+
   if (scope !== 'all') {
-    return scored.slice(0, 8).map((s) => s.pick);
+    return diverseScored.slice(0, 12).map((s) => s.pick);
   }
 
   // Round-robin across Watch / Read / Play so Discover All highlights all sides of Cue
@@ -901,21 +1412,24 @@ export function computeCueMindDiscover(
     read: [],
     play: [],
   };
-  for (const s of scored) {
+  for (const s of diverseScored) {
     buckets[s.pick.domain].push(s.pick);
   }
 
   const mixed: CueMindDiscoverPick[] = [];
-  const order = taste.preferredDomains.length === 3 ? taste.preferredDomains : (['watch', 'read', 'play'] as MediaDomain[]);
+  const order =
+    taste.preferredDomains.length === 3
+      ? taste.preferredDomains
+      : (['watch', 'read', 'play'] as MediaDomain[]);
   let idx = 0;
-  while (mixed.length < 8) {
+  while (mixed.length < 12) {
     let added = false;
     for (const dom of order) {
       const next = buckets[dom][idx];
       if (next) {
         mixed.push(next);
         added = true;
-        if (mixed.length >= 8) break;
+        if (mixed.length >= 12) break;
       }
     }
     if (!added) break;

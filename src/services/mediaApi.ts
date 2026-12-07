@@ -2173,6 +2173,103 @@ async function fetchPopularRead(limit: number): Promise<LiveSearchResult[]> {
   );
 }
 
+const tmdbRecCache = new Map<string, { ts: number; items: LiveSearchResult[] }>();
+const TMDB_REC_TTL_MS = 30 * 60_000;
+
+/** Fetches collaborative TMDB recommendations for a seeded show or movie ID. */
+export async function fetchTmdbRecommendations(
+  mediaType: 'tv' | 'movie',
+  tmdbId: number,
+  tmdbApiKey?: string
+): Promise<LiveSearchResult[]> {
+  if (!Number.isInteger(tmdbId) || tmdbId <= 0) return [];
+  const cacheKey = `${mediaType}:${tmdbId}:${tmdbApiKey?.trim() ? 'user' : 'proxy'}`;
+  const cached = tmdbRecCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < TMDB_REC_TTL_MS) {
+    return cached.items;
+  }
+
+  const available = await isTmdbAvailable(tmdbApiKey);
+  if (!available) return [];
+
+  const userKey = tmdbApiKey?.trim();
+  const url =
+    userKey && userKey.length > 8
+      ? `https://api.themoviedb.org/3/${mediaType}/${tmdbId}/recommendations?language=en-US&page=1&api_key=${encodeURIComponent(
+          userKey
+        )}`
+      : `/api/tmdb?action=recommendations&mediaType=${mediaType}&id=${tmdbId}`;
+
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(5500) });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      results?: Array<{
+        id: number;
+        name?: string;
+        title?: string;
+        first_air_date?: string;
+        release_date?: string;
+        poster_path?: string;
+        backdrop_path?: string;
+        overview?: string;
+        vote_average?: number;
+        original_language?: string;
+        origin_country?: string[];
+        genre_ids?: number[];
+      }>;
+    };
+
+    const raw = Array.isArray(data.results) ? data.results : [];
+    const curYear = new Date().getFullYear();
+    const mapped: LiveSearchResult[] = [];
+    for (const r of raw) {
+      const title = (mediaType === 'tv' ? r.name : r.title) || r.name || r.title;
+      if (!r.id || !r.poster_path || !title) continue;
+      const dateStr = mediaType === 'tv' ? r.first_air_date : r.release_date;
+      const year = dateStr ? Number(dateStr.slice(0, 4)) : curYear;
+      const voteAvg = r.vote_average ? Number(r.vote_average.toFixed(1)) : 7.5;
+      const isMovie = mediaType === 'movie';
+      const isAnime =
+        !isMovie &&
+        isTmdbAnime({
+          genreIds: r.genre_ids,
+          originalLanguage: r.original_language,
+          originCountry: r.origin_country,
+          isMovie: false,
+        });
+      const poster = `https://image.tmdb.org/t/p/w500${r.poster_path}`;
+      mapped.push({
+        domain: 'watch',
+        kind: isMovie ? 'movie' : 'show',
+        id: isMovie ? `tmdb-movie-${r.id}` : `tmdb-tv-${r.id}`,
+        source: 'tmdb',
+        externalId: r.id,
+        title,
+        year,
+        mediaType: isMovie ? 'movie' : isAnime ? 'anime' : 'tv',
+        genres: mapTmdbGenres(r.genre_ids, r.original_language, isMovie, r.origin_country),
+        rating: voteAvg,
+        posterUrl: poster,
+        backdropUrl: r.backdrop_path
+          ? `https://image.tmdb.org/t/p/w1280${r.backdrop_path}`
+          : poster,
+        overview: r.overview || `${title} — recommended for you.`,
+      });
+    }
+
+    const highQuality = mapped.filter((m) => m.rating >= 6.0);
+    const finalItems = (
+      highQuality.length >= 6 ? highQuality : mapped.filter((m) => m.rating >= 5.5)
+    ).slice(0, 12);
+
+    tmdbRecCache.set(cacheKey, { ts: Date.now(), items: finalItems });
+    return finalItems;
+  } catch {
+    return [];
+  }
+}
+
 /** Fetches distinct Discover horizontal rails for the `All` view. */
 export async function fetchAllDiscoverRails(tmdbApiKey?: string): Promise<DiscoverRail[]> {
   const key = tmdbApiKey?.trim() ? 'tmdb' : 'public';

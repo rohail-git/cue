@@ -380,6 +380,34 @@ export async function handleTmdbProxyRequest(
     };
   }
 
+  if (action === 'recommendations') {
+    const mediaType = params.get('mediaType');
+    const id = Number(params.get('id') || '0');
+    if ((mediaType !== 'tv' && mediaType !== 'movie') || !Number.isInteger(id) || id <= 0) {
+      return {
+        status: 400,
+        body: { configured: true, error: 'Invalid mediaType or id', results: [] },
+        cacheControl: 'no-store',
+      };
+    }
+    let r = await tmdbFetchJson(`/${mediaType}/${id}/recommendations`, credential, {
+      language: 'en-US',
+      page: 1,
+    });
+    const hasPrimary = r.ok && r.data && Array.isArray(r.data.results) && r.data.results.length > 0;
+    if (!hasPrimary) {
+      r = await tmdbFetchJson(`/${mediaType}/${id}/similar`, credential, {
+        language: 'en-US',
+        page: 1,
+      });
+    }
+    return {
+      status: 200,
+      body: r.ok && r.data ? { configured: true, ...r.data } : { configured: true, results: [] },
+      cacheControl: 'public, s-maxage=21600, stale-while-revalidate=86400',
+    };
+  }
+
   if (action === 'tv-detail') {
     const id = Number(params.get('id') || '0');
     if (!Number.isInteger(id) || id <= 0) {
