@@ -638,6 +638,7 @@ interface CueContextValue {
   // Private Journal & Lists
   addJournalEntry: (input: Omit<JournalEntry, 'id' | 'createdAt'>) => void;
   deleteJournalEntry: (entryId: string) => void;
+  clearJournalEntries: () => void;
   markAllNotificationsRead: () => void;
   dismissMindRecommendation: (itemId: string, genres?: string[]) => void;
   recordMindDiscoverAccept: (genres?: string[]) => void;
@@ -6387,6 +6388,14 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const clearJournalEntries = useCallback(() => {
+    commitState((prev) => ({
+      ...prev,
+      journalEntries: [],
+    }));
+    showToast('Deleted all Media Diary entries');
+  }, [showToast]);
+
   const markAllNotificationsRead = useCallback(() => {
     commitState((prev) => ({
       ...prev,
@@ -8505,6 +8514,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
               ...prev.settings,
               cueMindIntroDismissed: false,
               cueMindCollapsed: false,
+              diaryCollapsed: false,
             },
           };
         });
@@ -8746,6 +8756,7 @@ export function CueProvider({ children }: { children: React.ReactNode }) {
         patchMediaMetadata,
         addJournalEntry,
         deleteJournalEntry,
+        clearJournalEntries,
         markAllNotificationsRead,
         dismissMindRecommendation,
         recordMindDiscoverAccept,

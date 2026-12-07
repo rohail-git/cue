@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import {
   Bell,
   Camera,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Lock,
   PenLine,
   Pin,
@@ -28,6 +30,7 @@ import type {
 } from '../types';
 import { evaluateCustomListProgress } from '../utils/containers';
 import { requestQueueCueMindSide } from './QueueView';
+import { resolveDiaryEntryPoster } from './JournalDiaryView';
 import type { JournalStatsScope } from '../utils/journalAnalytics';
 import { buildRecentEntries } from '../utils/recentEntries';
 import {
@@ -46,6 +49,7 @@ export function JournalView() {
     switchTab,
     setNotificationsOpen,
     setSettingsOpen,
+    updateSettings,
     addJournalEntry,
     deleteJournalEntry,
     setMediaOwnership,
@@ -211,9 +215,16 @@ export function JournalView() {
   ]);
 
   const visibleEntries = useMemo(() => {
-    if (diaryFilter === 'all') return state.journalEntries;
-    return state.journalEntries.filter((e) => e.domain === diaryFilter);
+    const base =
+      diaryFilter === 'all'
+        ? state.journalEntries
+        : state.journalEntries.filter((e) => e.domain === diaryFilter);
+    return [...base].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }, [state.journalEntries, diaryFilter]);
+
+  const recentDiaryEntries = useMemo(() => visibleEntries.slice(0, 5), [visibleEntries]);
+  const diaryCollapsed = Boolean(state.settings.diaryCollapsed);
+  const toggleDiaryCollapsed = () => updateSettings({ diaryCollapsed: !diaryCollapsed });
 
   const domainSelectableItems = useMemo(() => {
     if (draftDomain === 'watch') {
@@ -497,148 +508,212 @@ export function JournalView() {
                 </button>
               </div>
 
-        {/* Private Media Diary */}
+        {/* Private Media Diary (Collapsible Recent 5) */}
         <section className="mb-8">
-          <div className="flex items-center justify-between gap-3 mb-3">
-            <h2 className="font-display font-bold text-[20px] text-ink">Media Diary</h2>
+          <div className="flex items-center justify-between gap-2 mb-3">
             <button
               type="button"
-              onClick={() => setComposeOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-brand text-brand-ink text-xs font-semibold hover:opacity-95"
+              onClick={toggleDiaryCollapsed}
+              aria-expanded={!diaryCollapsed}
+              aria-controls="simple-media-diary-body"
+              className="inline-flex items-center gap-1.5 text-left group min-w-0"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Log note</span>
+              <h2 className="font-display font-bold text-[19px] sm:text-[20px] text-ink group-hover:text-brand transition-colors whitespace-nowrap">
+                Media Diary
+              </h2>
+              {diaryCollapsed && state.journalEntries.length > 0 && (
+                <span className="text-xs font-medium text-ink-faint tabular-nums shrink-0">
+                  ({state.journalEntries.length})
+                </span>
+              )}
+              <span className="w-6 h-6 rounded-full inline-flex items-center justify-center text-ink-dim group-hover:text-ink group-hover:bg-white/[0.06] transition-colors shrink-0">
+                {diaryCollapsed ? (
+                  <ChevronDown className="w-4 h-4" />
+                ) : (
+                  <ChevronUp className="w-4 h-4" />
+                )}
+              </span>
             </button>
-          </div>
 
-          <div className="flex items-center gap-2 mb-4 overflow-x-auto no-scrollbar">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'watch', label: 'Watch' },
-                { id: 'read', label: 'Read' },
-                { id: 'play', label: 'Play' },
-              ] as const
-            ).map((tab) => (
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {state.journalEntries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    pushRoute({
+                      view: 'journal-diary',
+                      domain: diaryFilter === 'all' ? undefined : diaryFilter,
+                    })
+                  }
+                  className="inline-flex items-center gap-0.5 text-xs font-semibold px-2.5 sm:px-3 py-1.5 rounded-full bg-surface border border-white/10 text-ink hover:bg-surface-raised transition-colors shrink-0 tabular-nums"
+                >
+                  <span>All ({state.journalEntries.length})</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-ink-dim" />
+                </button>
+              )}
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setDiaryFilter(tab.id)}
-                className={`px-3.5 py-1 rounded-full text-xs font-semibold border shrink-0 transition-colors ${
-                  diaryFilter === tab.id
-                    ? 'bg-white/15 border-white/30 text-ink'
-                    : 'bg-surface border-white/8 text-ink-dim hover:text-ink'
-                }`}
+                onClick={() => setComposeOpen(true)}
+                className="inline-flex items-center gap-1 px-3 sm:px-3.5 py-1.5 rounded-full bg-brand text-brand-ink text-xs font-semibold hover:opacity-95"
               >
-                {tab.label}
+                <Plus className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Log note</span>
+                <span className="sm:hidden">Log</span>
               </button>
-            ))}
+            </div>
           </div>
 
-          <div className="space-y-2.5">
-            {visibleEntries.length === 0 ? (
-              <div className="rounded-[20px] bg-surface border border-white/[0.05] p-5 text-center space-y-3">
-                <div>
-                  <p className="text-sm font-semibold text-ink">No diary notes yet</p>
-                  <p className="text-xs text-ink-dim mt-1">
-                    Log private reflections as you watch, read, or play titles.
-                  </p>
-                </div>
-                {diaryPrompts.length > 0 && (
-                  <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
-                    {diaryPrompts.map((p) => (
-                      <button
-                        key={p.key}
-                        type="button"
-                        onClick={() => openComposeWithPrompt(p.domain, p.mediaId, p.contextLabel)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-background border border-white/10 hover:border-brand/50 text-xs font-medium text-ink transition-colors max-w-[230px]"
-                      >
-                        <PenLine className="w-3 h-3 text-brand shrink-0" />
-                        <span className="truncate">
-                          Note on {p.title}
-                          {p.contextLabel ? ` (${p.contextLabel})` : ''}
-                        </span>
-                      </button>
-                    ))}
+          {!diaryCollapsed && (
+            <div id="simple-media-diary-body">
+              <div className="flex items-center gap-2 mb-4 overflow-x-auto no-scrollbar">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'watch', label: 'Watch' },
+                    { id: 'read', label: 'Read' },
+                    { id: 'play', label: 'Play' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setDiaryFilter(tab.id)}
+                    className={`px-3.5 py-1 rounded-full text-xs font-semibold border shrink-0 transition-colors ${
+                      diaryFilter === tab.id
+                        ? 'bg-white/15 border-white/30 text-ink'
+                        : 'bg-surface border-white/8 text-ink-dim hover:text-ink'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2.5">
+                {recentDiaryEntries.length === 0 ? (
+                  <div className="rounded-[20px] bg-surface border border-white/[0.05] p-5 text-center space-y-3">
+                    <div>
+                      <p className="text-sm font-semibold text-ink">No diary notes yet</p>
+                      <p className="text-xs text-ink-dim mt-1">
+                        Log private reflections as you watch, read, or play titles.
+                      </p>
+                    </div>
+                    {diaryPrompts.length > 0 && (
+                      <div className="flex items-center justify-center gap-2 flex-wrap pt-1">
+                        {diaryPrompts.map((p) => (
+                          <button
+                            key={p.key}
+                            type="button"
+                            onClick={() => openComposeWithPrompt(p.domain, p.mediaId, p.contextLabel)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-background border border-white/10 hover:border-brand/50 text-xs font-medium text-ink transition-colors max-w-[230px]"
+                          >
+                            <PenLine className="w-3 h-3 text-brand shrink-0" />
+                            <span className="truncate">
+                              Note on {p.title}
+                              {p.contextLabel ? ` (${p.contextLabel})` : ''}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
+                ) : (
+                  recentDiaryEntries.map((entry) => {
+                    const moodObj = entry.mood
+                      ? MOOD_OPTIONS.find((m) => m.key === entry.mood)
+                      : undefined;
+                    const poster = resolveDiaryEntryPoster(entry, state);
+                    return (
+                      <div
+                        key={entry.id}
+                        className="rounded-[20px] bg-surface border border-white/[0.05] p-3.5 flex items-start gap-3"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openEntryTarget(entry)}
+                          className="w-12 h-[68px] rounded-xl overflow-hidden bg-surface-raised shrink-0"
+                        >
+                          <MediaImage
+                            src={poster}
+                            alt={entry.mediaTitle}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openEntryTarget(entry)}
+                              className="text-sm font-semibold text-ink hover:text-brand transition-colors truncate text-left"
+                            >
+                              {entry.mediaTitle}
+                            </button>
+                            <span className="text-[11px] text-ink-faint shrink-0">
+                              {formatRelativeTime(entry.createdAt)}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
+                            <span
+                              className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${
+                                entry.domain === 'watch'
+                                  ? 'bg-watch/15 text-watch'
+                                  : entry.domain === 'read'
+                                    ? 'bg-read/15 text-read'
+                                    : 'bg-play/15 text-play'
+                              }`}
+                            >
+                              {entry.domain}
+                            </span>
+                            {entry.contextLabel && (
+                              <span className="text-[11px] text-ink-dim tabular-nums">
+                                {entry.contextLabel}
+                              </span>
+                            )}
+                            {moodObj && (
+                              <span className="text-xs" title={moodObj.label}>
+                                {moodObj.emoji}
+                              </span>
+                            )}
+                          </div>
+
+                          <p className="text-[13.5px] text-ink/90 leading-snug mt-1.5 line-clamp-3">
+                            {entry.text}
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => deleteJournalEntry(entry.id)}
+                          aria-label="Delete diary entry"
+                          className="p-1.5 rounded-full text-ink-faint hover:text-red-400 hover:bg-white/5 shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
-            ) : (
-              visibleEntries.map((entry) => {
-              const moodObj = entry.mood
-                ? MOOD_OPTIONS.find((m) => m.key === entry.mood)
-                : undefined;
-              return (
-                <div
-                  key={entry.id}
-                  className="rounded-[20px] bg-surface border border-white/[0.05] p-3.5 flex items-start gap-3"
+
+              {visibleEntries.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    pushRoute({
+                      view: 'journal-diary',
+                      domain: diaryFilter === 'all' ? undefined : diaryFilter,
+                    })
+                  }
+                  className="mt-3 w-full py-2.5 px-4 rounded-[16px] bg-surface hover:bg-surface-raised border border-white/[0.06] text-xs font-semibold text-ink-dim hover:text-ink inline-flex items-center justify-center gap-1.5 transition-colors tabular-nums"
                 >
-                  <button
-                    type="button"
-                    onClick={() => openEntryTarget(entry)}
-                    className="w-12 h-[68px] rounded-xl overflow-hidden bg-surface-raised shrink-0"
-                  >
-                    <MediaImage
-                      src={entry.mediaPoster}
-                      alt={entry.mediaTitle}
-                      className="w-full h-full object-cover"
-                    />
-                  </button>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openEntryTarget(entry)}
-                        className="text-sm font-semibold text-ink hover:text-brand transition-colors truncate text-left"
-                      >
-                        {entry.mediaTitle}
-                      </button>
-                      <span className="text-[11px] text-ink-faint shrink-0">
-                        {formatRelativeTime(entry.createdAt)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                      <span
-                        className={`text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded ${
-                          entry.domain === 'watch'
-                            ? 'bg-watch/15 text-watch'
-                            : entry.domain === 'read'
-                              ? 'bg-read/15 text-read'
-                              : 'bg-play/15 text-play'
-                        }`}
-                      >
-                        {entry.domain}
-                      </span>
-                      {entry.contextLabel && (
-                        <span className="text-[11px] text-ink-dim tabular-nums">
-                          {entry.contextLabel}
-                        </span>
-                      )}
-                      {moodObj && (
-                        <span className="text-xs" title={moodObj.label}>
-                          {moodObj.emoji}
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="text-[13.5px] text-ink/90 leading-snug mt-1.5">{entry.text}</p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => deleteJournalEntry(entry.id)}
-                    aria-label="Delete diary entry"
-                    className="p-1.5 rounded-full text-ink-faint hover:text-red-400 hover:bg-white/5 shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-              })
-            )}
-          </div>
+                  <span>View all {visibleEntries.length} diary entries</span>
+                  <ChevronRight className="w-3.5 h-3.5 text-brand" />
+                </button>
+              )}
+            </div>
+          )}
         </section>
 
         {/* Single Cross-Media Recent Entries Row + Link to Dedicated Library Page */}

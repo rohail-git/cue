@@ -9,6 +9,7 @@ import { ToastBanner } from './components/ToastBanner';
 import { CueProvider, useCueStore } from './store/useCueStore';
 import { EntityDetailView } from './views/EntityDetailView';
 import { GameDetailView } from './views/GameDetailView';
+import { JournalDiaryView } from './views/JournalDiaryView';
 import { JournalHistoryView } from './views/JournalHistoryView';
 import { JournalView } from './views/JournalView';
 import { LibraryGridView } from './views/LibraryGridView';
@@ -63,6 +64,8 @@ function CueShell() {
         return <JournalView />;
       case 'journal-history':
         return <JournalHistoryView />;
+      case 'journal-diary':
+        return <JournalDiaryView initialDomain={route.domain} />;
       case 'search':
         return <SearchView subView={route.subView} />;
       case 'show-detail':

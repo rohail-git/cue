@@ -52,6 +52,7 @@ export function SettingsModal() {
     pauseBackgroundHydration,
     resumeBackgroundHydration,
     selectiveReset,
+    clearJournalEntries,
     clearAllData,
     showToast,
   } = useCueStore();
@@ -61,7 +62,7 @@ export function SettingsModal() {
   const [profileMediaTarget, setProfileMediaTarget] = useState<'avatar' | 'banner' | null>(null);
   const [tmdbKey, setTmdbKey] = useState(state.settings.tmdbApiKey);
   const [tmdbStatus, setTmdbStatus] = useState<'idle' | 'testing' | 'ok' | 'err'>('idle');
-  const [confirmScope, setConfirmScope] = useState<'watch' | 'read' | 'play' | 'all' | 'wipe' | null>(null);
+  const [confirmScope, setConfirmScope] = useState<'watch' | 'read' | 'play' | 'all' | 'diary' | 'wipe' | null>(null);
   const [health, setHealth] = useState<LiveHealthReport | null>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
   const [repairing, setRepairing] = useState(false);
@@ -749,6 +750,49 @@ export function SettingsModal() {
                   </span>
                 </button>
               ))}
+            </div>
+
+            <div className="pt-3 border-t border-white/8">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Trash2 className="w-4 h-4 text-ink-dim" />
+                  <h4 className="text-sm font-semibold text-ink">Delete Media Diary Entries</h4>
+                </div>
+                <span className="text-xs text-ink-faint tabular-nums">
+                  {state.journalEntries.length}{' '}
+                  {state.journalEntries.length === 1 ? 'entry' : 'entries'}
+                </span>
+              </div>
+              <p className="text-xs text-ink-dim mt-1 mb-2.5">
+                Delete all private Media Diary notes while keeping your library titles, ratings, and
+                watch, read, or play progress.
+              </p>
+              <button
+                type="button"
+                disabled={state.journalEntries.length === 0}
+                onClick={() => {
+                  if (confirmScope === 'diary') {
+                    clearJournalEntries();
+                    setConfirmScope(null);
+                  } else {
+                    setConfirmScope('diary');
+                  }
+                }}
+                className={`w-full py-2.5 px-3.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-45 disabled:pointer-events-none ${
+                  confirmScope === 'diary'
+                    ? 'bg-red-500/25 border-red-400 text-red-200'
+                    : 'bg-background border-white/12 text-ink-dim hover:text-ink hover:border-white/25'
+                }`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>
+                  {state.journalEntries.length === 0
+                    ? 'No diary entries to delete'
+                    : confirmScope === 'diary'
+                      ? `Confirm delete all ${state.journalEntries.length} diary entries?`
+                      : `Delete all Media Diary entries (${state.journalEntries.length})`}
+                </span>
+              </button>
             </div>
 
             <div className="pt-3 border-t border-white/8">

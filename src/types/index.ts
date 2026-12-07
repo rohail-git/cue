@@ -494,6 +494,7 @@ export interface AppSettings {
   detailMode?: DetailCardMode;
   cueMindIntroDismissed?: boolean;
   cueMindCollapsed?: boolean;
+  diaryCollapsed?: boolean;
   skipCatchUpPromptIds?: string[];
   tmdbApiKey: string;
 }
@@ -505,6 +506,7 @@ export type RouteView =
   | { view: 'play'; calendarMode?: boolean }
   | { view: 'journal' }
   | { view: 'journal-history' }
+  | { view: 'journal-diary'; domain?: MediaDomain }
   | { view: 'search'; subView?: 'rail' | 'collection' | 'collections' }
   | { view: 'show-detail'; showId: string }
   | { view: 'movie-detail'; movieId: string }
