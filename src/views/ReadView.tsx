@@ -450,7 +450,7 @@ export function ReadView({ calendarMode = false }: { calendarMode?: boolean }) {
 
   const listClass = isPosterLayout
     ? 'grid grid-cols-3 sm:grid-cols-4 gap-3.5 items-start'
-    : 'space-y-3';
+    : 'border-y border-white/[0.06]';
 
   return (
     <>
@@ -546,12 +546,12 @@ export function ReadView({ calendarMode = false }: { calendarMode?: boolean }) {
 
         {calendarMode ? (
           <div className="animate-fade-in">
-            <h2 className="font-display font-bold text-[22px] text-ink mb-3.5">
+            <h2 className="font-display font-bold text-[22px] text-ink mb-2">
               Upcoming chapters & issues
             </h2>
-            <div className="space-y-3">
+            <div className={upcomingReads.length === 0 ? '' : 'border-y border-white/[0.06]'}>
               {upcomingReads.length === 0 ? (
-                <div className="rounded-[22px] bg-surface border border-white/[0.06] p-8 text-center">
+                <div className="border-y border-white/[0.08] py-10 px-4 text-center">
                   <BookOpen className="w-7 h-7 text-read mx-auto mb-2.5 opacity-80" />
                   <p className="font-display font-bold text-lg text-ink">
                     No upcoming chapters or issues yet
@@ -585,7 +585,7 @@ export function ReadView({ calendarMode = false }: { calendarMode?: boolean }) {
         ) : (
           <div className="animate-fade-in">
             {misclassifiedSummary.total > 0 && (filter === 'all' || filter === 'novel') && (
-              <div className="mb-5 rounded-[20px] bg-surface border border-read/25 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+              <div className="mb-5 border-y border-white/[0.08] border-l-2 border-l-read/80 pl-3.5 py-3 flex items-center justify-between gap-3 flex-wrap">
                 <div className="min-w-0">
                   <p className="text-xs font-semibold text-ink">
                     Found{' '}
@@ -619,7 +619,7 @@ export function ReadView({ calendarMode = false }: { calendarMode?: boolean }) {
               caughtUpList.length === 0 &&
               wantToReadList.length === 0 &&
               finishedList.length === 0 && (
-                <div className="rounded-[22px] bg-surface border border-white/[0.06] p-8 text-center my-4">
+                <div className="border-y border-white/[0.08] py-10 px-4 text-center my-4">
                   <BookOpen className="w-8 h-8 text-read mx-auto mb-3 opacity-85" />
                   <h2 className="font-display font-bold text-[20px] text-ink">
                     Nothing in Read yet

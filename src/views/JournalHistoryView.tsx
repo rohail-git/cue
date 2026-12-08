@@ -205,9 +205,9 @@ export function JournalHistoryView() {
         key={entry.key}
         onClick={() => handleOpenEntry(entry)}
         role="listitem"
-        className="rounded-[20px] bg-surface border border-white/[0.06] hover:border-white/[0.14] p-3.5 flex items-start gap-3 group cursor-pointer transition-colors"
+        className="border-b border-white/[0.06] py-3.5 px-1.5 rounded-lg hover:bg-white/[0.03] flex items-start gap-3 group cursor-pointer transition-colors"
       >
-        <div className="w-12 h-[68px] rounded-xl overflow-hidden bg-surface-raised border border-white/[0.06] shrink-0">
+        <div className="w-12 h-[68px] rounded-lg overflow-hidden bg-surface-raised shrink-0">
           <MediaImage
             src={entry.poster}
             alt={entry.title}
@@ -423,7 +423,7 @@ export function JournalHistoryView() {
       {/* Main Content */}
       <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10 pt-5 pb-20">
         {filteredEntries.length === 0 ? (
-          <div className="rounded-[24px] bg-surface border border-white/[0.06] p-10 text-center space-y-4">
+          <div className="border-y border-white/[0.08] py-10 px-4 text-center space-y-4">
             <div className="w-14 h-14 rounded-full bg-surface-raised border border-white/10 flex items-center justify-center mx-auto">
               <Calendar className="w-6 h-6 text-ink-dim" />
             </div>
@@ -474,7 +474,7 @@ export function JournalHistoryView() {
                       {group.entries.length === 1 ? 'title' : 'titles'}
                     </span>
                   </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5" role="list">
+                  <div className="grid grid-cols-1 md:grid-cols-2 md:gap-x-6 border-t border-white/[0.06]" role="list">
                     {group.entries.map((entry) => renderListCard(entry))}
                   </div>
                 </section>
@@ -482,7 +482,7 @@ export function JournalHistoryView() {
             </div>
           ) : (
             <div
-              className="grid grid-cols-1 md:grid-cols-2 gap-2.5"
+              className="grid grid-cols-1 md:grid-cols-2 md:gap-x-6 border-t border-white/[0.06]"
               role="list"
               aria-label="Sorted history entries"
             >

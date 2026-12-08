@@ -443,12 +443,12 @@ export function JournalView() {
             />
           ) : (
             <>
-              {/* 4 Unified Cross-Media Stat Tiles */}
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-8">
+              {/* 4 Unified Cross-Media Frameless Stat Strip */}
+              <div className="grid grid-cols-2 md:grid-cols-4 border-y border-white/[0.08] mb-8">
                 <button
                   type="button"
                   onClick={() => flipToAdvanced('watch')}
-                  className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] p-4 text-left transition-colors"
+                  className="py-4 px-3 sm:px-4 text-left hover:bg-white/[0.025] transition-colors border-r border-b md:border-b-0 border-white/[0.06]"
                 >
                   <p className="text-[11px] font-medium uppercase tracking-wider text-watch">
                     WATCHED
@@ -464,7 +464,7 @@ export function JournalView() {
                 <button
                   type="button"
                   onClick={() => flipToAdvanced('read')}
-                  className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] p-4 text-left transition-colors"
+                  className="py-4 px-3 sm:px-4 text-left hover:bg-white/[0.025] transition-colors border-b md:border-b-0 md:border-r border-white/[0.06]"
                 >
                   <p className="text-[11px] font-medium uppercase tracking-wider text-read">
                     READ
@@ -480,7 +480,7 @@ export function JournalView() {
                 <button
                   type="button"
                   onClick={() => flipToAdvanced('play')}
-                  className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] p-4 text-left transition-colors"
+                  className="py-4 px-3 sm:px-4 text-left hover:bg-white/[0.025] transition-colors border-r border-white/[0.06]"
                 >
                   <p className="text-[11px] font-medium uppercase tracking-wider text-play">
                     PLAYED
@@ -496,7 +496,7 @@ export function JournalView() {
                 <button
                   type="button"
                   onClick={() => flipToAdvanced('all')}
-                  className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] p-4 text-left transition-colors"
+                  className="py-4 px-3 sm:px-4 text-left hover:bg-white/[0.025] transition-colors"
                 >
                   <p className="text-[11px] font-medium uppercase tracking-wider text-ink-dim">
                     ENTRIES
@@ -589,9 +589,9 @@ export function JournalView() {
                 ))}
               </div>
 
-              <div className="space-y-2.5">
+              <div className="divide-y divide-white/[0.06] border-y border-white/[0.06]">
                 {recentDiaryEntries.length === 0 ? (
-                  <div className="rounded-[20px] bg-surface border border-white/[0.05] p-5 text-center space-y-3">
+                  <div className="py-8 px-4 text-center space-y-3">
                     <div>
                       <p className="text-sm font-semibold text-ink">No diary notes yet</p>
                       <p className="text-xs text-ink-dim mt-1">
@@ -626,12 +626,12 @@ export function JournalView() {
                     return (
                       <div
                         key={entry.id}
-                        className="rounded-[20px] bg-surface border border-white/[0.05] p-3.5 flex items-start gap-3"
+                        className="py-3.5 px-1 flex items-start gap-3"
                       >
                         <button
                           type="button"
                           onClick={() => openEntryTarget(entry)}
-                          className="w-12 h-[68px] rounded-xl overflow-hidden bg-surface-raised shrink-0"
+                          className="w-12 h-[68px] rounded-lg overflow-hidden bg-surface-raised shrink-0"
                         >
                           <MediaImage
                             src={poster}
@@ -706,7 +706,7 @@ export function JournalView() {
                       domain: diaryFilter === 'all' ? undefined : diaryFilter,
                     })
                   }
-                  className="mt-3 w-full py-2.5 px-4 rounded-[16px] bg-surface hover:bg-surface-raised border border-white/[0.06] text-xs font-semibold text-ink-dim hover:text-ink inline-flex items-center justify-center gap-1.5 transition-colors tabular-nums"
+                  className="w-full py-2.5 border-b border-white/[0.06] hover:bg-white/[0.025] text-xs font-semibold text-ink-dim hover:text-ink inline-flex items-center justify-center gap-1.5 transition-colors tabular-nums"
                 >
                   <span>View all {visibleEntries.length} diary entries</span>
                   <ChevronRight className="w-3.5 h-3.5 text-brand" />
@@ -832,7 +832,7 @@ export function JournalView() {
           </div>
 
           {state.lists.length === 0 ? (
-            <div className="rounded-[20px] bg-surface border border-white/[0.05] p-5 text-center space-y-3">
+            <div className="border-y border-white/[0.06] py-7 px-4 text-center space-y-3">
               <div>
                 <p className="text-sm font-semibold text-ink">No custom lists yet</p>
                 <p className="text-xs text-ink-dim mt-1">
@@ -858,7 +858,7 @@ export function JournalView() {
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 sm:gap-x-6 border-t border-white/[0.06]">
               {state.lists.map((list) => {
                 const ev = evaluateCustomListProgress(list, state);
                 const pct = Math.round(ev.averageRatio * 100);
@@ -868,7 +868,7 @@ export function JournalView() {
                     key={list.id}
                     type="button"
                     onClick={() => pushRoute({ view: 'list-detail', listId: list.id })}
-                    className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] p-4 text-left transition-colors flex flex-col gap-2"
+                    className="border-b border-white/[0.06] py-3.5 px-1.5 rounded-lg hover:bg-white/[0.03] text-left transition-colors flex flex-col gap-2"
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">

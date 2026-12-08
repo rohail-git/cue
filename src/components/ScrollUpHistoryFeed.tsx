@@ -195,7 +195,7 @@ export function ScrollUpHistoryFeed({
           data-history-feed
           className={
             processedHistoryItems.length > 0
-              ? 'pt-3 md:pt-[84px] pb-5 md:pb-[92px] space-y-2.5'
+              ? 'pt-3 md:pt-[84px] pb-3 mb-4 md:pb-[72px] border-b border-white/[0.08]'
               : 'md:pt-[84px]'
           }
         >

@@ -384,7 +384,7 @@ export function QueueView() {
       )}
 
       {isEmpty && (
-        <div className="rounded-[22px] bg-surface border border-white/[0.06] p-8 text-center my-4">
+        <div className="border-y border-white/[0.08] py-10 px-4 text-center my-4">
           <Layers className="w-8 h-8 text-brand mx-auto mb-3 opacity-85" />
           <h2 className="font-display font-bold text-[20px] text-ink">
             Your active rotation is clear
@@ -416,8 +416,8 @@ export function QueueView() {
 
       {activeRows.length > 0 && (
         <section className="mb-8 animate-fade-in">
-          <h2 className="font-display font-bold text-[22px] text-ink mb-3.5">Up next</h2>
-          <div className="space-y-3">
+          <h2 className="font-display font-bold text-[22px] text-ink mb-2">Up next</h2>
+          <div className="border-y border-white/[0.06]">
             {activeRows.map((row) => (
               <BingersMediaRow
                 key={row.rowKey}
@@ -457,7 +457,7 @@ export function QueueView() {
               Manage in Journal →
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 sm:gap-x-6 border-t border-white/[0.06]">
             {queueRuns.map((run) => {
               const pct = Math.round(run.averageRatio * 100);
               return (
@@ -465,7 +465,7 @@ export function QueueView() {
                   key={run.list.id}
                   type="button"
                   onClick={() => pushRoute({ view: 'list-detail', listId: run.list.id })}
-                  className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.06] p-4 text-left transition-colors"
+                  className="border-b border-white/[0.06] py-3.5 px-1.5 rounded-lg hover:bg-white/[0.03] text-left transition-colors"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -493,8 +493,8 @@ export function QueueView() {
 
       {dustRows.length > 0 && (
         <section className="animate-fade-in">
-          <h2 className="font-display font-bold text-[20px] text-ink mb-3.5">Collecting dust</h2>
-          <div className="space-y-3">
+          <h2 className="font-display font-bold text-[20px] text-ink mb-2">Collecting dust</h2>
+          <div className="border-y border-white/[0.06]">
             {dustRows.map((row) => (
               <BingersMediaRow
                 key={row.rowKey}

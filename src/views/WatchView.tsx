@@ -654,7 +654,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
 
   const listClass = isPosterLayout
     ? 'grid grid-cols-3 sm:grid-cols-4 gap-3.5 items-start'
-    : 'space-y-3';
+    : 'border-y border-white/[0.06]';
 
   return (
     <>
@@ -754,28 +754,28 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
             <ReleaseAlertBanner />
             {upcomingGroups.today.length > 0 && (
               <section>
-                <h2 className="font-display font-bold text-[21px] text-ink mb-3">Today</h2>
-                <div className="space-y-3">{upcomingGroups.today.map(renderUpcomingCard)}</div>
+                <h2 className="font-display font-bold text-[21px] text-ink mb-2">Today</h2>
+                <div className="border-y border-white/[0.06]">{upcomingGroups.today.map(renderUpcomingCard)}</div>
               </section>
             )}
             {upcomingGroups.thisWeek.length > 0 && (
               <section>
-                <h2 className="font-display font-bold text-[21px] text-ink mb-3">
+                <h2 className="font-display font-bold text-[21px] text-ink mb-2">
                   Later this week
                 </h2>
-                <div className="space-y-3">{upcomingGroups.thisWeek.map(renderUpcomingCard)}</div>
+                <div className="border-y border-white/[0.06]">{upcomingGroups.thisWeek.map(renderUpcomingCard)}</div>
               </section>
             )}
             {upcomingGroups.later.length > 0 && (
               <section>
-                <h2 className="font-display font-bold text-[21px] text-ink mb-3">Later</h2>
-                <div className="space-y-3">{upcomingGroups.later.map(renderUpcomingCard)}</div>
+                <h2 className="font-display font-bold text-[21px] text-ink mb-2">Later</h2>
+                <div className="border-y border-white/[0.06]">{upcomingGroups.later.map(renderUpcomingCard)}</div>
               </section>
             )}
             {upcomingGroups.today.length === 0 &&
               upcomingGroups.thisWeek.length === 0 &&
               upcomingGroups.later.length === 0 && (
-                <div className="rounded-[22px] bg-surface border border-white/[0.06] p-8 text-center">
+                <div className="border-y border-white/[0.08] py-10 px-4 text-center">
                   <Tv className="w-7 h-7 text-watch mx-auto mb-2.5 opacity-80" />
                   <p className="font-display font-bold text-lg text-ink">No upcoming releases yet</p>
                   <p className="text-xs text-ink-dim mt-1">
@@ -793,7 +793,7 @@ export function WatchView({ calendarMode = false }: { calendarMode?: boolean }) 
               notStartedShows.length === 0 &&
               finishedShows.length === 0 &&
               watchedMovies.length === 0 && (
-                <div className="rounded-[22px] bg-surface border border-white/[0.06] p-8 text-center my-4">
+                <div className="border-y border-white/[0.08] py-10 px-4 text-center my-4">
                   <Tv className="w-8 h-8 text-watch mx-auto mb-3 opacity-85" />
                   <h2 className="font-display font-bold text-[20px] text-ink">
                     {filter === 'anime'

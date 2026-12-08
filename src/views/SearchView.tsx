@@ -1154,7 +1154,7 @@ export function SearchView({
             </div>
 
             {entityResults.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 md:gap-x-6 border-t border-white/[0.06]">
                 {entityResults.map((ent) => {
                   const avatar = ent.avatarUrl;
                   const isLogo = isEntityLogo(ent, avatar);
@@ -1171,11 +1171,11 @@ export function SearchView({
                           openEntityResult(ent);
                         }
                       }}
-                      className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] overflow-hidden flex items-stretch min-h-[96px] cursor-pointer transition-colors group"
+                      className="border-b border-white/[0.06] py-3 px-1.5 rounded-lg hover:bg-white/[0.03] flex items-center gap-3.5 cursor-pointer transition-colors group"
                     >
                       <div
-                        className={`w-[70px] min-h-[96px] shrink-0 overflow-hidden self-stretch flex items-center justify-center ${
-                          isLogo ? 'bg-white/[0.04] p-2' : 'bg-surface-raised'
+                        className={`w-[52px] h-[70px] shrink-0 rounded-lg overflow-hidden flex items-center justify-center ${
+                          isLogo ? 'bg-white/[0.04] p-1.5' : 'bg-surface-raised'
                         }`}
                       >
                         {avatar ? (
@@ -1194,7 +1194,7 @@ export function SearchView({
                           </span>
                         )}
                       </div>
-                      <div className="flex-1 min-w-0 px-3 py-2.5 flex flex-col justify-center">
+                      <div className="flex-1 min-w-0 flex flex-col justify-center">
                         <h3 className="text-[15px] font-semibold text-ink group-hover:text-brand leading-[1.28] line-clamp-1 transition-colors">
                           {ent.name}
                         </h3>
@@ -1220,7 +1220,7 @@ export function SearchView({
                           <p className="text-xs text-ink-dim truncate mt-1">{ent.role}</p>
                         )}
                       </div>
-                      <div className="pr-3.5 shrink-0 flex items-center text-ink-faint group-hover:text-ink transition-colors">
+                      <div className="pr-1 shrink-0 flex items-center text-ink-faint group-hover:text-ink transition-colors">
                         <ChevronRight className="w-4 h-4" />
                       </div>
                     </div>
@@ -1228,7 +1228,7 @@ export function SearchView({
                 })}
               </div>
             ) : !loadingEntities ? (
-              <div className="rounded-2xl bg-surface border border-white/8 p-8 text-center">
+              <div className="border-y border-white/[0.08] py-8 px-4 text-center">
                 <p className="font-semibold text-ink">No matches found for &ldquo;{query}&rdquo;</p>
                 <p className="text-xs text-ink-dim mt-1">
                   Try another name or switch filter pills above.
@@ -1300,10 +1300,10 @@ export function SearchView({
 
           {localMatches.length > 0 && (
             <section>
-              <h2 className="font-display font-bold text-lg text-ink mb-3">
+              <h2 className="font-display font-bold text-lg text-ink mb-2">
                 In your catalog ({localMatches.length})
               </h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 md:gap-x-6 border-t border-white/[0.06]">
                 {localMatches.map((item) => (
                   <div
                     key={`${item.kind}-${item.id}`}
@@ -1325,13 +1325,13 @@ export function SearchView({
                         else pushRoute({ view: 'game-detail', gameId: item.id });
                       }
                     }}
-                    className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] overflow-hidden flex items-stretch min-h-[100px] cursor-pointer transition-colors"
+                    className="border-b border-white/[0.06] py-3 px-1.5 rounded-lg hover:bg-white/[0.03] flex items-center gap-3.5 cursor-pointer transition-colors group"
                   >
-                    <div className="w-[70px] min-h-[100px] shrink-0 overflow-hidden bg-surface-raised self-stretch">
+                    <div className="w-[54px] h-[80px] shrink-0 rounded-lg overflow-hidden bg-surface-raised">
                       <MediaImage src={item.posterUrl} alt={item.title} className="w-full h-full object-cover" />
                     </div>
-                    <div className="flex-1 min-w-0 px-3 py-2.5 flex flex-col justify-center">
-                      <h3 className="text-[15px] font-semibold text-ink leading-[1.28] line-clamp-2">
+                    <div className="flex-1 min-w-0 flex flex-col justify-center">
+                      <h3 className="text-[15px] font-semibold text-ink group-hover:text-brand leading-[1.28] line-clamp-2 transition-colors">
                         {item.title}
                       </h3>
                       <div className="flex items-center gap-1.5 mt-1 min-w-0">
@@ -1366,7 +1366,7 @@ export function SearchView({
                         );
                       })()}
                     </div>
-                    <div className="pr-3 shrink-0 flex items-center">
+                    <div className="pr-1 shrink-0 flex items-center">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1377,14 +1377,14 @@ export function SearchView({
                           else toggleGameBookmark(item.id);
                         }}
                         aria-label={item.inLibrary ? `Remove ${item.title} from library` : `Add ${item.title}`}
-                        className={`h-9 w-9 rounded-full border flex items-center justify-center transition-colors ${
+                        className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors ${
                           item.inLibrary
                             ? item.domain === 'watch'
-                              ? 'border-watch/60 bg-watch/15 text-watch'
+                              ? 'bg-watch/15 text-watch'
                               : item.domain === 'read'
-                                ? 'border-read/60 bg-read/15 text-read'
-                                : 'border-play/60 bg-play/15 text-play'
-                            : 'border-white/15 text-ink-dim hover:border-brand hover:text-brand'
+                                ? 'bg-read/15 text-read'
+                                : 'bg-play/15 text-play'
+                            : 'bg-white/[0.05] text-ink-dim hover:bg-brand/15 hover:text-brand'
                         }`}
                       >
                         {item.inLibrary ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
@@ -1397,7 +1397,7 @@ export function SearchView({
           )}
 
           <section>
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex items-center justify-between mb-2">
               <h2 className="font-display font-bold text-lg text-ink">
                 Live results ({dedupedLive.length})
               </h2>
@@ -1406,7 +1406,7 @@ export function SearchView({
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 md:gap-x-6 border-t border-white/[0.06]">
               {dedupedLive.map((item) => {
                 const isHydrating = hydratingId === item.id;
                 const inLibrary = isLiveItemInLibrary(item);
@@ -1419,9 +1419,9 @@ export function SearchView({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') handleOpenLiveResult(item, false);
                     }}
-                    className="rounded-[20px] bg-surface hover:bg-surface-raised border border-white/[0.05] overflow-hidden flex items-stretch min-h-[100px] cursor-pointer transition-colors"
+                    className="border-b border-white/[0.06] py-3 px-1.5 rounded-lg hover:bg-white/[0.03] flex items-center gap-3.5 cursor-pointer transition-colors group"
                   >
-                    <div className="w-[70px] min-h-[100px] shrink-0 overflow-hidden bg-surface-raised self-stretch">
+                    <div className="w-[54px] h-[80px] shrink-0 rounded-lg overflow-hidden bg-surface-raised">
                       <MediaImage
                         src={item.posterUrl}
                         fallbackSrc={item.backdropUrl}
@@ -1429,8 +1429,8 @@ export function SearchView({
                         className="w-full h-full object-cover"
                       />
                     </div>
-                    <div className="flex-1 min-w-0 px-3 py-2.5 flex flex-col justify-center">
-                      <h3 className="text-[15px] font-semibold text-ink leading-[1.28] line-clamp-2">
+                    <div className="flex-1 min-w-0 flex flex-col justify-center">
+                      <h3 className="text-[15px] font-semibold text-ink group-hover:text-brand leading-[1.28] line-clamp-2 transition-colors">
                         {item.title}
                       </h3>
                       <div className="flex items-center gap-1.5 mt-1 min-w-0">
@@ -1472,7 +1472,7 @@ export function SearchView({
                         <p className="text-xs text-ink-faint truncate mt-1">{item.overview}</p>
                       )}
                     </div>
-                    <div className="pr-3 shrink-0 flex items-center">
+                    <div className="pr-1 shrink-0 flex items-center">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1480,14 +1480,14 @@ export function SearchView({
                           handleOpenLiveResult(item, true);
                         }}
                         aria-label={inLibrary ? `Remove ${item.title} from library` : `Add ${item.title}`}
-                        className={`h-9 w-9 rounded-full border flex items-center justify-center transition-colors ${
+                        className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors ${
                           inLibrary
                             ? item.domain === 'watch'
-                              ? 'border-watch/60 bg-watch/15 text-watch'
+                              ? 'bg-watch/15 text-watch'
                               : item.domain === 'read'
-                                ? 'border-read/60 bg-read/15 text-read'
-                                : 'border-play/60 bg-play/15 text-play'
-                            : 'border-white/15 text-ink-dim hover:border-brand hover:text-brand'
+                                ? 'bg-read/15 text-read'
+                                : 'bg-play/15 text-play'
+                            : 'bg-white/[0.05] text-ink-dim hover:bg-brand/15 hover:text-brand'
                         }`}
                       >
                         {isHydrating ? (
@@ -1509,7 +1509,7 @@ export function SearchView({
               localMatches.length === 0 &&
               dedupedLive.length === 0 &&
               (scope !== 'all' || entityResults.length === 0) && (
-              <div className="rounded-2xl bg-surface border border-white/8 p-8 text-center">
+              <div className="border-y border-white/[0.08] py-8 px-4 text-center">
                 <p className="font-semibold text-ink">No matches found for "{query}"</p>
                 <p className="text-xs text-ink-dim mt-1">
                   Try another title or switch filter pills above.
@@ -1518,7 +1518,7 @@ export function SearchView({
             )}
 
             {(scope === 'all' || scope === 'read') && (
-              <div className="mt-4 rounded-2xl bg-surface border border-white/[0.06] p-4 space-y-3">
+              <div className="mt-4 border-y border-white/[0.08] py-4 px-1 space-y-3">
                 <div className="flex items-center justify-between gap-3 flex-wrap">
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-ink">
@@ -1694,7 +1694,7 @@ export function SearchView({
                 })}
               </div>
             ) : (
-              <div className="rounded-2xl bg-surface border border-white/8 p-8 text-center">
+              <div className="border-y border-white/[0.08] py-8 px-4 text-center">
                 <p className="font-semibold text-ink">
                   Search any {scope === 'cast' ? 'actor' : 'creator, author, or studio'} above
                 </p>

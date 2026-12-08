@@ -367,7 +367,7 @@ export function PlayView({ calendarMode = false }: { calendarMode?: boolean }) {
 
   const listClass = isPosterLayout
     ? 'grid grid-cols-3 sm:grid-cols-4 gap-3.5 items-start'
-    : 'space-y-3';
+    : 'border-y border-white/[0.06]';
 
   return (
     <>
@@ -463,12 +463,12 @@ export function PlayView({ calendarMode = false }: { calendarMode?: boolean }) {
 
         {calendarMode ? (
           <div className="animate-fade-in">
-            <h2 className="font-display font-bold text-[22px] text-ink mb-3.5">
+            <h2 className="font-display font-bold text-[22px] text-ink mb-2">
               Upcoming patches & releases
             </h2>
-            <div className="space-y-3">
+            <div className={upcomingGames.length === 0 ? '' : 'border-y border-white/[0.06]'}>
               {upcomingGames.length === 0 ? (
-                <div className="rounded-[22px] bg-surface border border-white/[0.06] p-8 text-center">
+                <div className="border-y border-white/[0.08] py-10 px-4 text-center">
                   <Gamepad2 className="w-7 h-7 text-play mx-auto mb-2.5 opacity-80" />
                   <p className="font-display font-bold text-lg text-ink">
                     No upcoming game releases yet
@@ -508,7 +508,7 @@ export function PlayView({ calendarMode = false }: { calendarMode?: boolean }) {
               backlogList.length === 0 &&
               completedList.length === 0 &&
               droppedList.length === 0 && (
-                <div className="rounded-[22px] bg-surface border border-white/[0.06] p-8 text-center my-4">
+                <div className="border-y border-white/[0.08] py-10 px-4 text-center my-4">
                   <Gamepad2 className="w-8 h-8 text-play mx-auto mb-3 opacity-85" />
                   <h2 className="font-display font-bold text-[20px] text-ink">
                     Nothing in Play yet
