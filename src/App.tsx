@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Loader2, Pause } from 'lucide-react';
 import { CatchUpPromptSheet } from './components/CatchUpPromptSheet';
 import { MediaInsightsModal } from './components/MediaInsightsModal';
@@ -7,6 +8,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { SmartImportModal } from './components/SmartImportModal';
 import { ToastBanner } from './components/ToastBanner';
 import { CueProvider, useCueStore } from './store/useCueStore';
+import { applyDomainAccentsToRoot } from './utils/appearance';
 import { EntityDetailView } from './views/EntityDetailView';
 import { GameDetailView } from './views/GameDetailView';
 import { JournalDiaryView } from './views/JournalDiaryView';
@@ -25,6 +27,7 @@ import { WatchView } from './views/WatchView';
 
 function CueShell() {
   const {
+    state,
     route,
     toast,
     dismissToast,
@@ -32,6 +35,14 @@ function CueShell() {
     hydrationQueue,
     pauseBackgroundHydration,
   } = useCueStore();
+
+  useEffect(() => {
+    applyDomainAccentsToRoot(state.settings.domainAccents);
+  }, [
+    state.settings.domainAccents?.watch,
+    state.settings.domainAccents?.read,
+    state.settings.domainAccents?.play,
+  ]);
 
   const activeDomain: 'watch' | 'read' | 'play' | 'neutral' =
     route.view === 'watch' ||

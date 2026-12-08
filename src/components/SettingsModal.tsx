@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   Activity,
+  Check,
   Download,
   FileSpreadsheet,
   FileText,
@@ -8,6 +9,7 @@ import {
   KeyRound,
   Loader2,
   Palette,
+  Pipette,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
@@ -27,6 +29,14 @@ import {
 } from '../utils/mediaExport';
 import { RecentImportsList } from './RecentImportsList';
 import { ProfileMediaPickerModal } from './ProfileMediaPickerModal';
+import {
+  ACCENT_SWATCHES,
+  APPEARANCE_PRESETS,
+  DEFAULT_DOMAIN_ACCENTS,
+  getAccentLabel,
+  isDefaultDomainAccents,
+  resolveDomainAccents,
+} from '../utils/appearance';
 import {
   fetchLiveHealth,
   scanAndRepairLibrary,
@@ -63,6 +73,7 @@ export function SettingsModal() {
   const [tmdbKey, setTmdbKey] = useState(state.settings.tmdbApiKey);
   const [tmdbStatus, setTmdbStatus] = useState<'idle' | 'testing' | 'ok' | 'err'>('idle');
   const [confirmScope, setConfirmScope] = useState<'watch' | 'read' | 'play' | 'all' | 'diary' | 'wipe' | null>(null);
+  const [editingAccentDomain, setEditingAccentDomain] = useState<'watch' | 'read' | 'play' | null>(null);
   const [health, setHealth] = useState<LiveHealthReport | null>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
   const [repairing, setRepairing] = useState(false);
@@ -71,6 +82,7 @@ export function SettingsModal() {
   useEffect(() => {
     if (!settingsOpen) {
       setConfirmScope(null);
+      setEditingAccentDomain(null);
       setProfileMediaTarget(null);
       return;
     }
@@ -161,6 +173,35 @@ export function SettingsModal() {
     }
   };
 
+  const resolvedAccents = resolveDomainAccents(state.settings.domainAccents);
+  const hasCustomAccents = !isDefaultDomainAccents(state.settings.domainAccents);
+
+  const handleSetDomainAccent = (domain: 'watch' | 'read' | 'play', hex: string) => {
+    const clean = hex.toLowerCase();
+    updateSettings({
+      domainAccents: { ...resolvedAccents, [domain]: clean },
+      ...(domain === 'watch' ? { accentColor: clean } : {}),
+    });
+  };
+
+  const handleApplyPreset = (preset: (typeof APPEARANCE_PRESETS)[number]) => {
+    updateSettings({
+      domainAccents: {
+        watch: preset.watch,
+        read: preset.read,
+        play: preset.play,
+      },
+      accentColor: preset.watch,
+    });
+  };
+
+  const handleResetAccents = () => {
+    updateSettings({
+      domainAccents: undefined,
+      accentColor: DEFAULT_DOMAIN_ACCENTS.watch,
+    });
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/65 backdrop-blur-sm p-0 md:p-4 animate-fade-in"
@@ -182,34 +223,141 @@ export function SettingsModal() {
         </div>
 
         <div className="p-5 overflow-y-auto space-y-6">
-          {/* Calm Section Palette Summary */}
+          {/* Interactive Soft Dark Domain Accents & Presets */}
           <section>
-            <div className="flex items-center gap-2 mb-3">
-              <Palette className="w-4 h-4 text-ink-dim" />
-              <h4 className="text-sm font-semibold text-ink">Soft Dark Appearance</h4>
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <Palette className="w-4 h-4 text-ink-dim" />
+                <h4 className="text-sm font-semibold text-ink">Soft Dark Appearance</h4>
+              </div>
+              {hasCustomAccents ? (
+                <button
+                  type="button"
+                  onClick={handleResetAccents}
+                  className="text-[11px] font-semibold text-ink-dim hover:text-ink px-2.5 py-1 rounded-full bg-background border border-white/10 transition-colors"
+                >
+                  Reset
+                </button>
+              ) : (
+                <span className="text-[11px] text-ink-faint">Tap a section to customize</span>
+              )}
             </div>
+
             <div className="grid grid-cols-3 gap-2.5">
-              <div className="rounded-2xl bg-background border border-white/8 p-3 flex items-center gap-2.5">
-                <span className="h-4 w-4 rounded-full bg-watch shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold text-ink">Watch</p>
-                  <p className="text-[11px] text-ink-dim">Soft Cyan</p>
+              {(
+                [
+                  { id: 'watch', label: 'Watch' },
+                  { id: 'read', label: 'Read' },
+                  { id: 'play', label: 'Play' },
+                ] as const
+              ).map((dom) => {
+                const selected = editingAccentDomain === dom.id;
+                const hex = resolvedAccents[dom.id];
+                return (
+                  <button
+                    key={dom.id}
+                    type="button"
+                    aria-expanded={selected}
+                    onClick={() => setEditingAccentDomain((prev) => (prev === dom.id ? null : dom.id))}
+                    className={`rounded-2xl bg-background border p-3 flex items-center gap-2.5 text-left transition-colors min-w-0 ${
+                      selected
+                        ? 'border-white/35 bg-surface-raised'
+                        : 'border-white/8 hover:border-white/20'
+                    }`}
+                  >
+                    <span
+                      className="h-4 w-4 rounded-full shrink-0 ring-1 ring-white/15"
+                      style={{ backgroundColor: hex }}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-ink truncate">{dom.label}</p>
+                      <p className="text-[11px] text-ink-dim truncate">{getAccentLabel(hex)}</p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {editingAccentDomain && (
+              <div className="mt-3 rounded-2xl bg-background border border-white/10 p-3.5 space-y-3 animate-fade-in">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-ink">
+                    Choose{' '}
+                    {editingAccentDomain === 'watch'
+                      ? 'Watch'
+                      : editingAccentDomain === 'read'
+                        ? 'Read'
+                        : 'Play'}{' '}
+                    color
+                  </p>
+                  <span className="text-[11px] font-mono text-ink-dim uppercase">
+                    {resolvedAccents[editingAccentDomain]}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  {ACCENT_SWATCHES.map((swatch) => {
+                    const active = resolvedAccents[editingAccentDomain] === swatch.hex.toLowerCase();
+                    return (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        aria-label={swatch.name}
+                        aria-pressed={active}
+                        title={swatch.name}
+                        onClick={() => handleSetDomainAccent(editingAccentDomain, swatch.hex)}
+                        className={`h-7 w-7 rounded-full flex items-center justify-center transition-transform active:scale-95 ${
+                          active ? 'ring-2 ring-white ring-offset-2 ring-offset-background scale-105' : 'hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: swatch.hex }}
+                      >
+                        {active && <Check className="w-3.5 h-3.5 text-[#111318]" strokeWidth={2.8} />}
+                      </button>
+                    );
+                  })}
+
+                  <label className="relative h-7 px-2.5 rounded-full bg-surface border border-white/15 hover:border-white/30 text-[11px] font-semibold text-ink-dim hover:text-ink inline-flex items-center gap-1 cursor-pointer transition-colors">
+                    <Pipette className="w-3 h-3" />
+                    <span>Custom</span>
+                    <input
+                      type="color"
+                      aria-label={`Custom ${editingAccentDomain} color`}
+                      value={resolvedAccents[editingAccentDomain]}
+                      onChange={(e) => handleSetDomainAccent(editingAccentDomain, e.target.value)}
+                      className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
+                    />
+                  </label>
                 </div>
               </div>
-              <div className="rounded-2xl bg-background border border-white/8 p-3 flex items-center gap-2.5">
-                <span className="h-4 w-4 rounded-full bg-read shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold text-ink">Read</p>
-                  <p className="text-[11px] text-ink-dim">Soft Amber</p>
-                </div>
-              </div>
-              <div className="rounded-2xl bg-background border border-white/8 p-3 flex items-center gap-2.5">
-                <span className="h-4 w-4 rounded-full bg-play shrink-0" />
-                <div>
-                  <p className="text-xs font-semibold text-ink">Play</p>
-                  <p className="text-[11px] text-ink-dim">Soft Purple</p>
-                </div>
-              </div>
+            )}
+
+            <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {APPEARANCE_PRESETS.map((preset) => {
+                const isActive =
+                  resolvedAccents.watch === preset.watch &&
+                  resolvedAccents.read === preset.read &&
+                  resolvedAccents.play === preset.play;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => handleApplyPreset(preset)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+                      isActive
+                        ? 'bg-white/12 border-white/30 text-ink'
+                        : 'bg-background border-white/8 text-ink-dim hover:text-ink hover:border-white/20'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-0.5">
+                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: preset.watch }} />
+                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: preset.read }} />
+                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: preset.play }} />
+                    </span>
+                    <span>{preset.label}</span>
+                  </button>
+                );
+              })}
             </div>
           </section>
 

@@ -478,8 +478,15 @@ export interface CueMindFeedback {
 
 export type ChapterGroupMode = 'grouped' | 'volumes' | 'all';
 
+export interface DomainAccentSettings {
+  watch?: string;
+  read?: string;
+  play?: string;
+}
+
 export interface AppSettings {
   accentColor: string;
+  domainAccents?: DomainAccentSettings;
   watchLayout: LayoutMode;
   readLayout: LayoutMode;
   playLayout: LayoutMode;
